@@ -1,11 +1,21 @@
 {
-  "name": "dsc-provider-switch",
+  "name": "@omds-chat/dsc-provider-switch",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "description": "dsc 插件 dsc-provider-switch:内置 DeepSeek(Anthropic 形态)与 OpenAI、Anthropic 兼容预设供应端点,激活时经 context.provider.registerSource 注册,并提供文本生成与模型列表两条 context.provider.run 封装;另经 settings:surface 登记设置表面,端点启停、API Key 与自定义 baseUrl 在宿主设置页填写",
   "license": "Apache-2.0",
   "author": "omds-chat",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "files": [
+    "dist/",
+    "README.md",
+    "README.en-US.md",
+    "LICENSE",
+    "COPYRIGHT"
+  ],
   "scripts": {
     "build": "node build.mjs",
     "type": "tsc --noEmit",
