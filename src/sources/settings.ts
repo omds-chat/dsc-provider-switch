@@ -7,6 +7,8 @@
  * 也看不到,所以密钥的存在性不参与插件侧判定,无 Key 的端点由引擎在执行时
  * 抛 PluginProviderRunError 的 credential-missing,两条封装原样上抛。
  * 宿主提供 settings.onChange:激活时订阅设置变更,回调里重读自定义端点并同步声明;
+ * 只有宿主 registerSource 未抛错的自定义端点才计入执行候选,重新登记被拒时尝试
+ * 撤销此前已接受的旧声明并移出候选;
  * 两条封装仍在每次 run 前重新读一遍 values() 做启停过滤,不依赖回调送达,也不缓存启停状态。
  * 清单同时申请 settings:locale:激活时读取宿主当前语言,从同一份中英标签表生成字段描述。
  * 首选端点字段只交宿主渲染的 select 描述;每次 run 前由 readEndpointState 读取,
@@ -50,6 +52,8 @@ export const PREFERRED_ENDPOINT_FIELD_KEY = 'preferred-endpoint'
 
 /** 首选供应端点的自动取值:按启用的内置端点(内置优先级)加自定义端点的首个 */
 export const AUTO_PREFERRED_ENDPOINT = 'auto'
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 /** 单个设置字段的双语标签 */
 interface SettingLabelPair {
@@ -343,6 +347,27 @@ const PREFERRED_ENDPOINT_IDS: ReadonlySet<string> = new Set([
 ])
 
 /**
+ * 宿主已接受注册的自定义端点 id;只有 provider.registerSource 未抛错才算接受。
+ * null 表示本次激活周期尚未执行注册判定:直接调用封装或未激活夹具按旧口径兼容,
+ * 结构校验通过的自定义端点都作为候选。注册或刷新执行后只保留本轮被接受的 id,
+ * deactivate 经 resetCustomSourceRegistration 清回 null。
+ */
+let acceptedCustomIds: Set<string> | null = null
+
+/** 插件认为宿主注册表当前仍持有声明的自定义端点 id;撤销失败时保留,下次刷新重试 */
+const registeredCustomIds = new Set<string>()
+
+/** 读取宿主已接受注册的自定义端点 id 快照;null 表示尚未执行注册判定 */
+export const readAcceptedCustomSourceIds = (): ReadonlySet<string> | null =>
+  acceptedCustomIds === null ? null : new Set(acceptedCustomIds)
+
+/** 激活周期结束时清空本地自定义端点状态;宿主注册表的声明由其停用或卸载流程撤销 */
+export const resetCustomSourceRegistration = (): void => {
+  registeredCustomIds.clear()
+  acceptedCustomIds = null
+}
+
+/**
  * 读一次设置,推导启停与自定义端点。
  * 开关字段取值 !== false 即启用(缺省、类型异常都按默认启用);
  * 自定义 baseUrl 去空白后为空即跳过;实例化后的描述过一遍结构校验,
@@ -388,23 +413,97 @@ export const readEndpointState = (context: PluginContext): EndpointRuntimeState 
 }
 
 /**
- * 按激活时的设置值注册自定义端点(baseUrl 留空或非法即不注册)。
- * 引擎对同 id 冲突的合并口径在引擎侧,单条被拒只写日志并继续。
- * 激活时调用一次;之后的设置变更由 index.ts 的 onChange 回调重读状态,
- * 对仍存在的自定义端点重新登记(宿主按同 owner 同 id 替换旧定义),对已清空的 id 注销声明。
- * 两条封装在每次 run 前重新推导描述,不受此限制。
+ * 按设置快照同步自定义端点声明。
+ * 只有 registerSource 未抛错的自定义 id 才计入已接受集合;对当前仍配置、
+ * 但这次被宿主拒绝的 id,若它此前已登记,尝试 unregisterSource 撤销旧声明,
+ * 避免设置值指向新基址而宿主仍按旧基址执行。撤销失败或宿主无 unregisterSource 时
+ * 只写日志并保留待撤销 id;已接受集合不受影响,该 id 不再作为候选。
+ * 当前不再配置的已登记 id 也在这里注销;读不到设置时保留全部现有声明。
  */
-export const registerCustomSources = (context: PluginContext): readonly string[] => {
-  const registered: string[] = []
-  for (const source of readEndpointState(context).customSources) {
+const applyCustomSources = (
+  context: PluginContext,
+  customSources: readonly SourceDescriptor[],
+): readonly string[] => {
+  const currentIds = new Set(customSources.map((source) => source.id))
+  const accepted = new Set<string>()
+  for (const source of customSources) {
     try {
       context.provider.registerSource(toEngineDescriptor(source))
-      registered.push(source.id)
+      accepted.add(source.id)
+      registeredCustomIds.add(source.id)
       context.log('dsc-provider-switch: 已注册自定义端点 ' + source.id + ' (' + source.endpoints.base + ')')
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       context.log('dsc-provider-switch: 自定义端点 ' + source.id + ' 注册被引擎拒绝: ' + message)
+      if (!registeredCustomIds.has(source.id)) {
+        continue
+      }
+      if (typeof context.provider.unregisterSource !== 'function') {
+        context.log(
+          'dsc-provider-switch: 自定义端点 ' + source.id + ' 注册失败, 宿主未提供 provider.unregisterSource, 无法注销旧声明',
+        )
+        continue
+      }
+      try {
+        context.provider.unregisterSource(source.id)
+        registeredCustomIds.delete(source.id)
+        context.log('dsc-provider-switch: 自定义端点 ' + source.id + ' 注册失败, 已注销旧声明')
+      } catch (unregisterError) {
+        context.log(
+          'dsc-provider-switch: 自定义端点 ' + source.id + ' 注册失败, 注销旧声明被引擎拒绝: ' + errorText(unregisterError),
+        )
+      }
     }
   }
-  return registered
+  for (const id of [...registeredCustomIds]) {
+    if (currentIds.has(id)) {
+      continue
+    }
+    if (typeof context.provider.unregisterSource !== 'function') {
+      context.log('dsc-provider-switch: 宿主未提供 provider.unregisterSource, 无法注销自定义端点 ' + id)
+      continue
+    }
+    try {
+      context.provider.unregisterSource(id)
+      registeredCustomIds.delete(id)
+      context.log('dsc-provider-switch: 已注销自定义端点 ' + id)
+    } catch (error) {
+      context.log('dsc-provider-switch: 自定义端点 ' + id + ' 注销被引擎拒绝: ' + errorText(error))
+    }
+  }
+  acceptedCustomIds = accepted
+  return [...accepted]
+}
+
+/**
+ * 按激活时的设置值注册自定义端点(baseUrl 留空或插件结构校验不过即不注册),
+ * 返回本次被宿主接受注册的 id。读不到设置时不注册自定义端点并记为已知空集,
+ * 不让设置表面的故障把未注册地址当作候选。
+ */
+export const registerCustomSources = (context: PluginContext): readonly string[] => {
+  const state = readEndpointState(context)
+  if (!state.settingsRead) {
+    if (registeredCustomIds.size === 0) {
+      context.log('dsc-provider-switch: 读取设置失败, 不注册自定义端点')
+      acceptedCustomIds = new Set()
+    } else {
+      context.log('dsc-provider-switch: 读取设置失败, 保留现有自定义端点声明')
+    }
+    return []
+  }
+  return applyCustomSources(context, state.customSources)
+}
+
+/**
+ * 设置变更回调里重读设置并同步自定义端点声明:登记当前端点、注销已移除的旧声明,
+ * 重新登记被宿主拒绝时撤销此前已接受的旧声明。读不到设置时保留现有声明,
+ * 不把读取失败当作配置被清空。
+ */
+export const syncCustomSources = (context: PluginContext): void => {
+  const state = readEndpointState(context)
+  if (!state.settingsRead) {
+    context.log('dsc-provider-switch: 读取设置失败, 保留现有自定义端点声明')
+    return
+  }
+  applyCustomSources(context, state.customSources)
 }

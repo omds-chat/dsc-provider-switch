@@ -21,7 +21,9 @@ import {
   enabledFieldKey,
   OPENAI_SOURCE,
   PREFERRED_ENDPOINT_FIELD_KEY,
+  readAcceptedCustomSourceIds,
   readEndpointState,
+  registerCustomSources,
   resolveTargetDescriptor,
   runModelsList,
   runTextGenerate,
@@ -152,9 +154,27 @@ const createFakeContext = (): FakeContext => {
       registeredSettingDescriptor = value
     },
     runResults,
-    runErrors,
+  runErrors,
   }
 }
+
+/** 包一层只拒绝指定描述的 registerSource,模拟宿主 URL 策略等注册前校验 */
+const withRegisterRejection = (
+  fake: FakeContext,
+  rejected: (descriptor: EngineSourceDescriptor) => boolean,
+  message = 'host rejected',
+): PluginContext => ({
+  ...fake.context,
+  provider: {
+    ...fake.context.provider,
+    registerSource: (descriptor) => {
+      if (rejected(descriptor)) {
+        throw new Error(message + ': ' + descriptor.baseUrl)
+      }
+      fake.context.provider.registerSource(descriptor)
+    },
+  },
+})
 
 /** 每个用例从未激活开始,避免模块级激活状态互相影响 */
 const reset = (): void => {
@@ -991,7 +1011,7 @@ test('activate: settings.onChange 订阅抛错只写日志, 不拖住端点注�
   deactivate()
 })
 
-test('设置变更回调: registerSource 抛错只写日志, 不向宿主抛出且下次变更可重试', async () => {
+test('设置变更回调: registerSource 抛错时注销旧声明并只写日志, 不向宿主抛出且下次变更可重试', async () => {
   reset()
   const fake = createFakeContext()
   fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
@@ -1020,13 +1040,19 @@ test('设置变更回调: registerSource 抛错只写日志, 不向宿主抛出�
     ),
   )
   assert.equal(customCalls(fake, CUSTOM_OPENAI_SOURCE.id).length, 1)
-  assert.deepEqual(fake.unregistered, [])
+  assert.deepEqual(
+    fake.unregistered,
+    [CUSTOM_OPENAI_SOURCE.id],
+    '重新登记被拒时撤销此前已接受的旧声明',
+  )
+  assert.equal(readAcceptedCustomSourceIds()?.size, 0, '被拒的新基址不留在已接受集合')
 
   failRegister = false
   fake.emitChange({ kind: 'changed' })
   const calls = customCalls(fake, CUSTOM_OPENAI_SOURCE.id)
   assert.equal(calls.length, 2)
   assert.equal(calls[1]?.baseUrl, 'https://b.example.com/v1')
+  assert.deepEqual([...(readAcceptedCustomSourceIds() ?? [])], [CUSTOM_OPENAI_SOURCE.id])
 })
 
 test('设置变更回调: unregisterSource 抛错只写日志, 保留待注销 id 并在下次变更重试', async () => {
@@ -1097,6 +1123,324 @@ test('设置变更回调: 设置读取失败只写日志并保留现有声明, �
 })
 
 /* ---------- 6. 首选供应端点 ---------- */
+
+test('registerCustomSources: 只有宿主未拒绝的自定义端点计入 accepted, 被拒 id 不返回', () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'http://192.168.1.20:8000/v1'
+  fake.settingValues[CUSTOM_ANTHROPIC_URL_FIELD_KEY] = 'https://relay.example.com'
+  assert.equal(readAcceptedCustomSourceIds(), null, '未执行注册判定前为未知')
+  assert.equal(readEndpointState(fake.context).customSources.length, 2, '插件结构校验仍看到两个描述')
+  const guarded = withRegisterRejection(
+    fake,
+    (descriptor) => descriptor.id === CUSTOM_OPENAI_SOURCE.id,
+    'host URL policy rejected',
+  )
+  const accepted = registerCustomSources(guarded)
+  assert.deepEqual(accepted, [CUSTOM_ANTHROPIC_SOURCE.id])
+  assert.deepEqual(fake.registered.map((descriptor) => descriptor.id), [CUSTOM_ANTHROPIC_SOURCE.id])
+  assert.deepEqual([...(readAcceptedCustomSourceIds() ?? [])], [CUSTOM_ANTHROPIC_SOURCE.id])
+  assert.ok(
+    fake.logs.some(
+      (message) =>
+        message.includes('custom-openai 注册被引擎拒绝') && message.includes('host URL policy rejected'),
+    ),
+  )
+  assert.deepEqual(fake.unregistered, [], '首次被拒没有旧声明可注销')
+})
+
+test('resolveTargetDescriptor: 未执行注册判定时沿用旧候选口径, 注册判定后只认宿主接受', () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_OPENAI_SOURCE.id
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://gw.example.com/v1'
+  assert.equal(readAcceptedCustomSourceIds(), null)
+  assert.equal(resolveTargetDescriptor(fake.context).id, CUSTOM_OPENAI_SOURCE.id)
+  const guarded = withRegisterRejection(
+    fake,
+    (descriptor) => descriptor.id === CUSTOM_OPENAI_SOURCE.id,
+  )
+  assert.deepEqual(registerCustomSources(guarded), [])
+  assert.deepEqual([...(readAcceptedCustomSourceIds() ?? [])], [])
+  assert.equal(resolveTargetDescriptor(fake.context).id, DEEPSEEK_ANTHROPIC_SOURCE.id)
+})
+
+test('resolveTargetDescriptor: 首选自定义端点被宿主拒绝时回退首个启用内置或下一个已接受自定义', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_OPENAI_SOURCE.id
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'http://192.168.1.20:8000/v1'
+  fake.settingValues[CUSTOM_ANTHROPIC_URL_FIELD_KEY] = 'https://relay.example.com'
+  const guarded = withRegisterRejection(
+    fake,
+    (descriptor) => descriptor.id === CUSTOM_OPENAI_SOURCE.id,
+  )
+  await activate(guarded)
+  assert.deepEqual([...(readAcceptedCustomSourceIds() ?? [])], [CUSTOM_ANTHROPIC_SOURCE.id])
+  assert.equal(resolveTargetDescriptor(guarded).id, DEEPSEEK_ANTHROPIC_SOURCE.id)
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_ANTHROPIC_SOURCE.id
+  assert.equal(resolveTargetDescriptor(guarded).id, CUSTOM_ANTHROPIC_SOURCE.id, '已接受的自定义端点仍可选')
+  for (const descriptor of BUILTIN_SOURCES) {
+    fake.settingValues[enabledFieldKey(descriptor.id)] = false
+  }
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_OPENAI_SOURCE.id
+  assert.equal(
+    resolveTargetDescriptor(guarded).id,
+    CUSTOM_ANTHROPIC_SOURCE.id,
+    '全部内置停用时回退下一个已接受的自定义端点, 不选被拒 id',
+  )
+})
+
+test('runTextGenerate 与 runModelsList: 首选自定义端点未被宿主接受时回退且 sourceId 不是被拒 id', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_OPENAI_SOURCE.id
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'http://192.168.1.20:8000/v1'
+  const guarded = withRegisterRejection(
+    fake,
+    (descriptor) => descriptor.id === CUSTOM_OPENAI_SOURCE.id,
+  )
+  await activate(guarded)
+  await runTextGenerate(guarded, { model: 'deepseek-chat', messages: [] })
+  fake.runResults.push({ kind: 'models', models: [{ id: 'm-fallback' }] })
+  const ids = await runModelsList(guarded)
+  assert.deepEqual([...ids], ['m-fallback'])
+  assert.equal(fake.runs.length, 2)
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: DEEPSEEK_ANTHROPIC_SOURCE.id })
+  assert.deepEqual(fake.runs[1]?.options, { sourceId: DEEPSEEK_ANTHROPIC_SOURCE.id })
+})
+
+test('resolveTargetDescriptor 与两条封装: 唯一自定义端点被拒且内置全停用时按 endpoint-disabled 拒绝', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_OPENAI_SOURCE.id
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'http://192.168.1.20:8000/v1'
+  for (const descriptor of BUILTIN_SOURCES) {
+    fake.settingValues[enabledFieldKey(descriptor.id)] = false
+  }
+  const guarded = withRegisterRejection(
+    fake,
+    (descriptor) => descriptor.id === CUSTOM_OPENAI_SOURCE.id,
+  )
+  await activate(guarded)
+  assert.deepEqual([...(readAcceptedCustomSourceIds() ?? [])], [])
+  assert.throws(
+    () => resolveTargetDescriptor(guarded),
+    (error: unknown) => (error as { code?: string }).code === 'endpoint-disabled',
+  )
+  await assert.rejects(
+    runTextGenerate(guarded, { model: 'deepseek-chat', messages: [] }),
+    (error: unknown) => (error as { code?: string }).code === 'endpoint-disabled',
+  )
+  await assert.rejects(
+    runModelsList(guarded),
+    (error: unknown) => (error as { code?: string }).code === 'endpoint-disabled',
+  )
+  assert.equal(fake.runs.length, 0, '无可用候选时不发 run、不花额度')
+})
+
+test('设置变更: 已接受自定义端点改到被宿主拒绝的 baseUrl 时注销旧声明并移出候选', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_OPENAI_SOURCE.id
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
+  let rejectPolicy = false
+  const guarded: PluginContext = {
+    ...fake.context,
+    provider: {
+      ...fake.context.provider,
+      registerSource: (descriptor) => {
+        if (
+          rejectPolicy &&
+          descriptor.id === CUSTOM_OPENAI_SOURCE.id &&
+          descriptor.baseUrl.startsWith('http://192.168.')
+        ) {
+          throw new Error('host URL policy rejected: ' + descriptor.baseUrl)
+        }
+        fake.context.provider.registerSource(descriptor)
+      },
+    },
+  }
+  await activate(guarded)
+  assert.deepEqual([...(readAcceptedCustomSourceIds() ?? [])], [CUSTOM_OPENAI_SOURCE.id])
+  assert.equal(resolveTargetDescriptor(guarded).id, CUSTOM_OPENAI_SOURCE.id)
+
+  rejectPolicy = true
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'http://192.168.1.20:8000/v1'
+  fake.emitChange({ kind: 'changed' })
+  assert.deepEqual(fake.unregistered, [CUSTOM_OPENAI_SOURCE.id], '撤销旧基址的已接受声明')
+  assert.deepEqual([...(readAcceptedCustomSourceIds() ?? [])], [])
+  assert.equal(customCalls(fake, CUSTOM_OPENAI_SOURCE.id).length, 1, '被拒的新描述没有进入宿主注册')
+  assert.ok(
+    fake.logs.some(
+      (message) =>
+        message.includes('custom-openai 注册被引擎拒绝') && message.includes('host URL policy rejected'),
+    ),
+  )
+  assert.ok(fake.logs.some((message) => message.includes('custom-openai 注册失败, 已注销旧声明')))
+  assert.equal(resolveTargetDescriptor(guarded).id, DEEPSEEK_ANTHROPIC_SOURCE.id)
+  await runTextGenerate(guarded, { model: 'deepseek-chat', messages: [] })
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: DEEPSEEK_ANTHROPIC_SOURCE.id })
+
+  fake.emitChange({ kind: 'changed' })
+  assert.deepEqual(fake.unregistered, [CUSTOM_OPENAI_SOURCE.id], '旧声明已注销, 不重复注销')
+  assert.equal(customCalls(fake, CUSTOM_OPENAI_SOURCE.id).length, 1)
+})
+
+test('设置变更: 合法 baseUrl 恢复后重新接受注册并再次成为首选目标', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_OPENAI_SOURCE.id
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
+  let rejectPolicy = false
+  const guarded: PluginContext = {
+    ...fake.context,
+    provider: {
+      ...fake.context.provider,
+      registerSource: (descriptor) => {
+        if (rejectPolicy && descriptor.id === CUSTOM_OPENAI_SOURCE.id) {
+          throw new Error('host URL policy rejected: ' + descriptor.baseUrl)
+        }
+        fake.context.provider.registerSource(descriptor)
+      },
+    },
+  }
+  await activate(guarded)
+
+  rejectPolicy = true
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'http://192.168.1.20:8000/v1'
+  fake.emitChange({ kind: 'changed' })
+  assert.deepEqual(fake.unregistered, [CUSTOM_OPENAI_SOURCE.id])
+  assert.equal(resolveTargetDescriptor(guarded).id, DEEPSEEK_ANTHROPIC_SOURCE.id)
+
+  rejectPolicy = false
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://c.example.com/v1'
+  fake.emitChange({ kind: 'changed' })
+  const calls = customCalls(fake, CUSTOM_OPENAI_SOURCE.id)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1]?.baseUrl, 'https://c.example.com/v1')
+  assert.deepEqual([...(readAcceptedCustomSourceIds() ?? [])], [CUSTOM_OPENAI_SOURCE.id])
+  const target = resolveTargetDescriptor(guarded)
+  assert.equal(target.id, CUSTOM_OPENAI_SOURCE.id)
+  assert.equal(target.endpoints.base, 'https://c.example.com/v1')
+  await runTextGenerate(guarded, { model: 'gpt-test', messages: [] })
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: CUSTOM_OPENAI_SOURCE.id })
+})
+
+test('设置变更: 被拒重新登记时旧声明注销失败只写日志并移出候选, 下次变更可重试注销', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_OPENAI_SOURCE.id
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
+  let rejectPolicy = false
+  let failUnregister = false
+  const guarded: PluginContext = {
+    ...fake.context,
+    provider: {
+      ...fake.context.provider,
+      registerSource: (descriptor) => {
+        if (rejectPolicy && descriptor.id === CUSTOM_OPENAI_SOURCE.id) {
+          throw new Error('host URL policy rejected: ' + descriptor.baseUrl)
+        }
+        fake.context.provider.registerSource(descriptor)
+      },
+      unregisterSource: (id) => {
+        if (failUnregister) {
+          throw new Error('unregister failed')
+        }
+        fake.context.provider.unregisterSource(id)
+      },
+    },
+  }
+  await activate(guarded)
+
+  rejectPolicy = true
+  failUnregister = true
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'http://192.168.1.20:8000/v1'
+  assert.doesNotThrow(() => fake.emitChange({ kind: 'changed' }))
+  assert.deepEqual(fake.unregistered, [])
+  assert.deepEqual([...(readAcceptedCustomSourceIds() ?? [])], [], '新基址被拒后不再计入候选')
+  assert.ok(
+    fake.logs.some(
+      (message) =>
+        message.includes('custom-openai 注册失败, 注销旧声明被引擎拒绝') &&
+        message.includes('unregister failed'),
+    ),
+  )
+  assert.equal(resolveTargetDescriptor(guarded).id, DEEPSEEK_ANTHROPIC_SOURCE.id)
+
+  failUnregister = false
+  fake.emitChange({ kind: 'changed' })
+  assert.deepEqual(fake.unregistered, [CUSTOM_OPENAI_SOURCE.id], '保留待注销 id, 下次变更重试成功')
+  assert.ok(fake.logs.some((message) => message.includes('custom-openai 注册失败, 已注销旧声明')))
+  assert.deepEqual([...(readAcceptedCustomSourceIds() ?? [])], [])
+})
+
+test('设置变更: 旧宿主无 unregisterSource 且重新登记被拒时只写日志并移出候选', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_OPENAI_SOURCE.id
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
+  let rejectPolicy = false
+  const legacyProvider = {
+    ...fake.context.provider,
+    unregisterSource: undefined,
+  } as unknown as PluginContext['provider']
+  const guarded: PluginContext = {
+    ...fake.context,
+    provider: {
+      ...legacyProvider,
+      registerSource: (descriptor) => {
+        if (rejectPolicy && descriptor.id === CUSTOM_OPENAI_SOURCE.id) {
+          throw new Error('host URL policy rejected: ' + descriptor.baseUrl)
+        }
+        fake.context.provider.registerSource(descriptor)
+      },
+    },
+  }
+  await activate(guarded)
+  assert.equal(resolveTargetDescriptor(guarded).id, CUSTOM_OPENAI_SOURCE.id)
+
+  rejectPolicy = true
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'http://192.168.1.20:8000/v1'
+  assert.doesNotThrow(() => fake.emitChange({ kind: 'changed' }))
+  assert.deepEqual(fake.unregistered, [])
+  assert.deepEqual([...(readAcceptedCustomSourceIds() ?? [])], [])
+  assert.equal(resolveTargetDescriptor(guarded).id, DEEPSEEK_ANTHROPIC_SOURCE.id)
+  assert.ok(
+    fake.logs.some(
+      (message) =>
+        message.includes('custom-openai 注册失败') &&
+        message.includes('宿主未提供 provider.unregisterSource') &&
+        message.includes('无法注销旧声明'),
+    ),
+  )
+})
+
+test('deactivate: 清空已接受自定义端点状态, 下次激活不复用上一轮的登记记录', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
+  await activate(fake.context)
+  assert.deepEqual([...(readAcceptedCustomSourceIds() ?? [])], [CUSTOM_OPENAI_SOURCE.id])
+  deactivate()
+  assert.equal(readAcceptedCustomSourceIds(), null)
+
+  const next = createFakeContext()
+  next.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_OPENAI_SOURCE.id
+  next.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'http://192.168.1.20:8000/v1'
+  const guarded = withRegisterRejection(
+    next,
+    (descriptor) => descriptor.id === CUSTOM_OPENAI_SOURCE.id,
+  )
+  await activate(guarded)
+  assert.deepEqual(next.unregistered, [], '上一激活周期不残留待注销 id')
+  assert.deepEqual([...(readAcceptedCustomSourceIds() ?? [])], [])
+  assert.equal(resolveTargetDescriptor(guarded).id, DEEPSEEK_ANTHROPIC_SOURCE.id)
+})
+
+/* ---------- 7. 首选供应端点 ---------- */
+
 
 const preferredOptionsOf = (locale: SettingsLocale) => {
   const field = createSettingsDescriptor(locale).fields.find(

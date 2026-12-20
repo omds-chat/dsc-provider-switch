@@ -1,6 +1,6 @@
 # 供应端点注册与调用封装设计
 
-> 状态:内置端点、注册、运行时校验、两条封装与设置表面(settings:surface)已落地;设置 secret 经 `sourceCredential` 映射写入供应端点凭证库(内置固定基址、自定义按 baseUrl 字段);宿主执行层已按 `format` 分派 `anthropic-messages` 与 `openai-chat`,两种格式的 `text.generate` 与 `models.list` 均已接通,`openai-chat` 的当前限制见 2.3 与第六节;两条封装已把解析出的目标端点 id 作为 `options.sourceId` 传给宿主(未指定时宿主仍取该能力的第一个端点);宿主设置变更订阅(settings.onChange)已接通,自定义端点声明随设置变更重新登记或注销;设置字段标签已按宿主语言(settings:locale)选词。插件级首选端点设置已接通:设置描述含 `preferred-endpoint` select(默认 `auto`),每次 run 前在启用的内置端点与已实例化自定义端点候选中应用偏好,不可用时回退首个候选,显式描述仍优先。宿主级全局默认端点选择与按调用方限定的可选集合仍是缺口,见第六节缺口清单。
+> 状态:内置端点、注册、运行时校验、两条封装与设置表面(settings:surface)已落地;设置 secret 经 `sourceCredential` 映射写入供应端点凭证库(内置固定基址、自定义按 baseUrl 字段);宿主执行层已按 `format` 分派 `anthropic-messages` 与 `openai-chat`,两种格式的 `text.generate` 与 `models.list` 均已接通,`openai-chat` 的当前限制见 2.3 与第六节;两条封装已把解析出的目标端点 id 作为 `options.sourceId` 传给宿主(未指定时宿主仍取该能力的第一个端点);宿主设置变更订阅(settings.onChange)已接通,自定义端点声明随设置变更重新登记或注销,只有宿主 `registerSource` 未抛错才计入已接受候选,重新登记被拒时尝试撤销旧声明并移出候选;设置字段标签已按宿主语言(settings:locale)选词。插件级首选端点设置已接通:设置描述含 `preferred-endpoint` select(默认 `auto`),每次 run 前在启用的内置端点与宿主已接受注册的自定义端点候选中应用偏好,不可用(含被宿主拒绝注册)时回退首个候选,显式描述仍优先。宿主全局 `allowLanHttp` 开关变化不触发插件重读或重新登记,这是剩余限制,见第六节。宿主级全局默认端点选择与按调用方限定的可选集合仍是缺口,见第六节缺口清单。
 > 本文记录机制与取舍理由;描述文件的结构口径见 [../spec.md](../spec.md),规范与 Schema 见 [../../specs/README.md](../../specs/README.md);三者冲突时以实现为准并当轮对齐。
 
 ## 一、定位与边界
@@ -75,13 +75,13 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 
 ## 四、注册与运行时校验
 
-激活(`src/index.ts` 的 `activate`,async)按内置顺序逐条注册内置端点(`src/sources/register.ts`),读取宿主语言(`settings:locale`,缺失或读取失败只写日志回退 zh-CN)后按该语言登记设置表面,按设置值登记自定义端点,并订阅设置变更。
+激活(`src/index.ts` 的 `activate`,async)按内置顺序逐条注册内置端点(`src/sources/register.ts`),读取宿主语言(`settings:locale`,缺失或读取失败只写日志回退 zh-CN)后按该语言登记设置表面,按设置值向宿主登记自定义端点(只有 `registerSource` 未抛错才记入已接受集合),并订阅设置变更。
 
 - 注册前对每份描述跑 `validateSourceDescriptor`(`src/sources/validate.ts`):结构规则与跨字段规则与 Schema、脚本同口径(schemaVersion、id、name、format、端点拼接形态、credential、能力对象逐项形状、方言与 stream 一致、prompt:system 同声明、requiredParams 包含于 params、file-id 依赖 files 端点)。内置数据是写死的,但校验失败宁可抛错,不把非法描述交给引擎。
 - 校验失败(内置数据缺陷)直接抛错;引擎拒绝(如 `PluginSourceError`、同 id 冲突)只写插件日志并继续,不让一个坏条目拖住其余端点。
 - 这是第三道闸:发布前 `scripts/validate-specs.mjs` 校验 JSON 副本,测试断言内存对象与副本相等,注册前再校验一次即将交给引擎的对象。
-- 重复激活跳过注册;停用时调用设置变更订阅的 disposer 并清空本地已登记自定义 id 集合,声明本身由引擎注册表持有,停用与卸载时由引擎撤销本插件的全部声明。
-- 设置变更(`src/index.ts` 的 `refreshCustomSources`):宿主提供 `settings.onChange` 时激活期订阅。回调重读 `readEndpointState`:对当前应存在的自定义端点逐个调 `provider.registerSource`(宿主按同 owner 同 id 用新定义替换旧声明),对已登记但当前不存在的 custom id 调 `provider.unregisterSource`(只撤销本插件自己的声明)。单条失败、订阅失败与回调内异常只写插件日志;读不到设置时保留现有声明,不把读取失败当作清空。注销不占 `provider:source` 限流名额;内置端点的启停开关只影响执行过滤,不影响注册。
+- 重复激活跳过注册;停用时调用设置变更订阅的 disposer 并清空本地已登记自定义 id 与已接受集合(后者置回未知),声明本身由引擎注册表持有,停用与卸载时由引擎撤销本插件的全部声明。
+- 设置变更(`src/index.ts` 的 `refreshCustomSources` 调用 `settings.ts` 的 `syncCustomSources`):宿主提供 `settings.onChange` 时激活期订阅。回调重读 `readEndpointState`:对当前应存在的自定义端点逐个调 `provider.registerSource`(宿主按同 owner 同 id 用新定义替换旧声明),仅未抛错的 id 计入已接受集合;若当前仍配置的自定义 id 重新登记被拒且此前已登记,尝试调 `provider.unregisterSource` 撤销旧声明并移出候选,宿主无该方法或撤销失败时只写日志并保留待撤销记录供后续刷新重试(不再作为候选);对已登记但当前不再存在的 custom id 也调 `provider.unregisterSource`(只撤销本插件自己的声明)。每轮同步后已接受集合只含本轮实际被接受的自定义 id。单条失败、订阅失败与回调内异常只写插件日志;读不到设置时保留现有声明与既有接受判定,不把读取失败当作清空。注销不占 `provider:source` 限流名额;内置端点的启停开关只影响执行过滤,不影响注册。尚未执行注册判定的直接调用没有已接受集合,按旧口径兼容。
 
 运行时校验不是完整 Schema 校验:它只覆盖注册前必须成立的结构与跨字段规则,完整校验仍以 `schemas/source-descriptor.schema.json` 与 `scripts/validate-specs.mjs` 为准。
 
@@ -96,7 +96,7 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 
 统一的两条边界:
 
-- **未显式传描述时应用首选设置,并显式传引擎。** `resolveTargetDescriptor` 未收到描述时先构造候选「启用的内置端点(内置优先级顺序)+ 已实例化自定义端点」;首选字段解析出的 `preferredId` 在候选中时优先选它(内置须启用,自定义须 baseUrl 合法且已实例化)。`preferred-endpoint` 为 `auto`、未知值或非字符串时 `preferredId` 为 null;设置读取失败时 `preferredId` 也为 null,内置按默认全启用、自定义不推导;偏好端点被停用、自定义端点未配置或 baseUrl 非法时同样不在候选中。以上情况都回退到原候选首项,不报错;全默认时首项是 deepseek-anthropic。显式传入描述时校验口径与 `sourceId` 都取该描述,不受首选字段影响:内置被停用仍按 `endpoint-disabled` 拒绝,显式自定义或第三方描述不查开关。两条封装把 `target.id` 作为 `context.provider.run` 的 `options.sourceId` 传入,因此其他插件抢先声明端点不会改变本插件的执行目标;宿主未收到 `sourceId` 时仍取该能力在注册表里的第一个端点。
+- **未显式传描述时应用首选设置,并显式传引擎。** `resolveTargetDescriptor` 未收到描述时先构造候选「启用的内置端点(内置优先级顺序)+ 宿主已接受注册的自定义端点」;插件 `validateSourceDescriptor` 通过只是注册前提,自定义端点必须由宿主 `registerSource` 实际接受(未抛错)才进入候选——例如宿主 URL 策略默认拒绝非回环 http 与带内嵌凭据的地址,被拒的 `baseUrl` 不会被选中。首选字段解析出的 `preferredId` 在候选中时优先选它(内置须启用,自定义须已配置、结构合法且已被宿主接受)。`preferred-endpoint` 为 `auto`、未知值或非字符串时 `preferredId` 为 null;设置读取失败时 `preferredId` 也为 null,内置按默认全启用、自定义不推导;偏好端点被停用、自定义端点未配置、baseUrl 非法或未获宿主接受时同样不在候选中。以上情况都回退到原候选首项,不报错;全默认时首项是 deepseek-anthropic。尚未执行注册判定的直接调用(无激活夹具)没有已接受集合,按旧口径把结构合法的自定义端点列入候选;`activate`、`registerCustomSources` 或设置变更同步执行后只认宿主实际接受的 id。显式传入描述时校验口径与 `sourceId` 都取该描述,不受首选字段与已接受集合影响:内置被停用仍按 `endpoint-disabled` 拒绝,显式自定义或第三方描述不查开关;若该自定义描述未被宿主注册,执行时仍可能由宿主报错。两条封装把 `target.id` 作为 `context.provider.run` 的 `options.sourceId` 传入;宿主未收到 `sourceId` 时仍取该能力在注册表里的第一个端点,同名声明冲突时最终生效的定义不由本插件侧保证。
 - **引擎错误不吞、不重试、不降级。** `PluginCapabilityError`(未申请能力)、`PluginRateLimitError`(10 次/10 秒)、`PluginProviderRunError`(凭证缺失、能力未接通、协议错误等七类码)原样抛给调用方,由宿主侧的界面或调用方决定提示与降级。
 
 系统提示词的落位(`prompt:system` 的两种 mode)不由封装分支:载荷只有一份与协议无关的 `system` 字符串,顶层字段还是 messages 里的一条消息由内核按 format 组装,描述里的 `prompt:system` 声明用于校验与文档,不参与分支。
@@ -110,9 +110,9 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 | 字段描述 | `src/sources/settings.ts` 的 `createSettingsDescriptor(locale)` | 11 个字段:首个是 `preferred-endpoint` 的 `select`(默认 `auto`,6 个选项见下表),其后每个内置端点一个 `switch`(默认启用)与一个 `secret`(API Key,无默认值,`sourceCredential` 绑定该端点 id 与固定 baseUrl),加两个可选 `text`(自定义 OpenAI/Anthropic 兼容端点 baseUrl,默认空串,留空即不注册)及各自一个 `secret`(自定义端点 API Key,无默认值,`sourceCredential` 绑定自定义端点 id 与对应 baseUrl 字段键)。标签来自同一份 zh-CN/en-US 双语表,按激活时的宿主语言选一侧;label 由插件直给,不占用宿主字典的 labelKey,字段与选项标签每项须为 1 到 40 字符。`SETTING_DESCRIPTOR` 是 `createSettingsDescriptor('zh-CN')` 的兼容快照。英文自定义 baseUrl 标签受 40 字符上限约束,未重复「留空不注册」提示,该语义由默认空串与上文承担 |
 | 登记 | `activate` → 读取 `context.settings.locale()` → `registerSettingsSurface(context, locale)` | 激活时先读取宿主语言:返回 `en-US` 用英文,其余用中文;方法缺失或读取抛错只写日志并回退 zh-CN,不阻断注册。登记时按传入 locale 生成描述,与 `registerSource` 同法:只登记描述、不交控件;引擎整份拒绝(如 `PluginSettingsError`)时只写日志继续,不拖住端点注册;释放函数随引擎 disposer 集合,停用随引擎清理。标签在激活时定型,切换宿主语言需重新激活 |
 | 读侧 | `context.settings.values()` | 只读自身命名空间:覆盖值优先,否则默认值;`secret` 字段完全不返回,连「是否已配置」也不可见 |
-| 变更订阅 | `activate` → `context.settings.onChange` | 宿主落盘后回调,不占限流名额;回调里重读 `readEndpointState`:当前存在的自定义端点重新 `registerSource`(宿主替换本插件旧声明),已登记但当前不存在的 custom id 调 `unregisterSource`;订阅失败或回调内异常只写日志,读不到设置时保留现有声明 |
-| 执行过滤与首选 | `run.ts` 的 `resolveTargetDescriptor` | 每次 run 前重读 `values()` 推导启停与首选:`preferredId` 仅在该值属于「启用的内置端点 + 已实例化自定义端点」时生效,否则回退候选首项;全部停用或显式目标被停用仍按 `endpoint-disabled` 拒绝,不发 run、不花额度;解析出的目标端点 id 作为本次 `provider.run` 的 `sourceId` |
-| 自定义端点 | `CUSTOM_OPENAI_SOURCE` / `CUSTOM_ANTHROPIC_SOURCE` 模板 | 按设置的 baseUrl 实例化(去空白与尾部斜杠),过一遍 `validateSourceDescriptor` 后注册;设置变更时按新 baseUrl 重新登记或注销声明;模板只声明 `text:generate` 与 `prompt:system` 的最小能力集,不带 limits 与未经验证的能力 |
+| 变更订阅 | `activate` → `context.settings.onChange` | 宿主落盘后回调,不占限流名额;回调里重读 `readEndpointState`:当前存在的自定义端点重新 `registerSource`(宿主替换本插件旧声明),只有未抛错才计入已接受集合;重新登记被拒且此前已登记时尝试 `unregisterSource` 撤销旧声明并移出候选,无该方法或撤销失败只写日志并保留待重试;已登记但当前不存在的 custom id 也调 `unregisterSource`;订阅失败或回调内异常只写日志,读不到设置时保留现有声明与既有接受判定 |
+| 执行过滤与首选 | `run.ts` 的 `resolveTargetDescriptor` | 每次 run 前重读 `values()` 推导启停与首选:`preferredId` 仅在该值属于「启用的内置端点 + 宿主已接受注册的自定义端点」时生效,否则回退候选首项;全部停用或显式目标被停用仍按 `endpoint-disabled` 拒绝,不发 run、不花额度;解析出的目标端点 id 作为本次 `provider.run` 的 `sourceId` |
+| 自定义端点 | `CUSTOM_OPENAI_SOURCE` / `CUSTOM_ANTHROPIC_SOURCE` 模板 | 按设置的 baseUrl 实例化(去空白与尾部斜杠),过一遍 `validateSourceDescriptor` 后向宿主注册,只有 `registerSource` 未抛错的 id 才进入执行候选;设置变更时按新 baseUrl 重新登记或注销声明,重新登记被拒时撤销旧声明并移出候选;模板只声明 `text:generate` 与 `prompt:system` 的最小能力集,不带 limits 与未经验证的能力 |
 
 `preferred-endpoint` select 的六个选项(值与 `SourceDescriptor.id` 一致,`auto` 之外均是已知端点 id;标签按 locale 成对且每项不超过 40 字符):
 
@@ -125,11 +125,11 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 | `custom-openai` | 自定义 OpenAI 兼容 | Custom OpenAI-compatible |
 | `custom-anthropic` | 自定义 Anthropic 兼容 | Custom Anthropic-compatible |
 
-`auto` 不是端点 id,读取时不进入 `preferredId`;自定义端点选项只有在 baseUrl 非空且通过描述校验时才会出现在运行时候选中。
+`auto` 不是端点 id,读取时不进入 `preferredId`;自定义端点选项只有在 baseUrl 非空、通过描述校验且宿主接受注册后才会在运行时被选中;尚未执行注册判定的直接调用按旧口径兼容。
 
 可用性判定分两层,口径刻意不重叠:
 
-- **插件层判启停与候选资格。** 开关字段的读取口径是 `!== false` 即启用:缺省与类型异常都按默认启用,设置读取失败(如能力异常)时整份按未配置处理,不让设置表面的故障挡住执行主链路。首选字段只接受已知端点 id:`auto`、未知值、非字符串与读取失败都记为 null;选中偏好不绕过启停与自定义 baseUrl 校验,不在候选中即回退候选首项,不报错。
+- **插件层判启停与候选资格。** 开关字段的读取口径是 `!== false` 即启用:缺省与类型异常都按默认启用,设置读取失败(如能力异常)时整份按未配置处理,不让设置表面的故障挡住执行主链路。首选字段只接受已知端点 id:`auto`、未知值、非字符串与读取失败都记为 null;选中偏好不绕过启停、自定义 baseUrl 校验与宿主接受判定,不在候选中即回退候选首项,不报错。自定义端点通过 `validateSourceDescriptor` 只是注册前提:激活、刷新只在 `registerSource` 未抛错时把它记入已接受集合,重新登记被拒时尝试撤销旧声明并移出候选;因此宿主 URL 策略拒绝的地址(默认 `allowLanHttp=false` 时的非回环 http、带内嵌凭据的地址等)不会进入隐式候选。
 - **引擎层判密钥。** `secret` 字段对插件完全不可见,插件不猜、也不问「有没有 Key」;无 Key 的端点由引擎在执行时抛 `PluginProviderRunError` 的 `credential-missing`,两条封装原样上抛。停用优先于凭证:端点被停用时连执行都不发起,轮不到凭证判定。
 
 凭证接线由宿主的显式映射完成:本插件只在 5 个 `secret` 字段上声明 `sourceCredential`,不读取也不保存密钥。宿主在 `pluginSettings.set` 保存映射字段时解析 baseUrl(固定值,或同份描述里 baseUrl 字段当前生效值)并调用 `writeSourceCredential`,写入与 `provider:run` 读取相同的「端点 id + 规范化 baseUrl」键;`secretConfigured` 取 `readSourceCredential` 的 `status === 'ok'`,`reset` / `resetAll` 只清除当前映射基址的对应记录。自定义端点 baseUrl 修改后旧基址的凭证不会自动迁移或清理,新基址读不到旧 Key(同 sourceId 的旧记录会得到 stale),需要重新填写;这是既有 stale 保护的一部分。
@@ -138,11 +138,12 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 
 ## 六、缺口与未定稿
 
-原「自定义端点没有密钥字段」缺口已由 11 字段描述中的两个自定义端点 `secret` 字段及其 `sourceCredential` 映射补齐。首选供应端点已接通:`preferred-endpoint` select(默认 `auto`)由 `readEndpointState` 解析为 `preferredId`,`resolveTargetDescriptor` 仅在候选内应用偏好,偏好被停用、未配置或读取失败时回退首个候选,不改变显式描述的原语义;两条封装每次 run 前重读设置,并把解析出的目标 id 作为 `sourceId`。设置值变更订阅与编辑后的自定义端点声明刷新已接通:宿主提供 `settings.onChange`,插件激活期订阅,回调重读设置并重新登记或注销自定义端点;启停过滤与首选仍在每次 run 前重读 `values()`,因为启用开关与首选只影响执行、不影响注册。其余缺口如下。
+原「自定义端点没有密钥字段」缺口已由 11 字段描述中的两个自定义端点 `secret` 字段及其 `sourceCredential` 映射补齐。首选供应端点已接通:`preferred-endpoint` select(默认 `auto`)由 `readEndpointState` 解析为 `preferredId`,`resolveTargetDescriptor` 仅在候选内应用偏好,偏好被停用、未配置、未被宿主接受或读取失败时回退首个候选,不改变显式描述的原语义(显式自定义描述若未被宿主注册,执行时仍可能由宿主报错);两条封装每次 run 前重读设置,并把解析出的目标 id 作为 `sourceId`。设置值变更订阅与编辑后的自定义端点声明刷新已接通:宿主提供 `settings.onChange`,插件激活期订阅,回调重读设置并重新登记或注销自定义端点,仅 `registerSource` 未抛错者计入已接受候选,重新登记被拒时撤销旧声明并移出候选;启停过滤与首选仍在每次 run 前重读 `values()`,因为启用开关与首选只影响执行、不影响注册。宿主全局 `allowLanHttp` 开关变化不触发插件重读或重新登记,切换后需再次改动本插件设置或重新激活。其余缺口如下。
 
 | 缺口 | 现状 | 需要什么 |
 |:---:|:---|:---|
 | 宿主级默认选择与端点归属待宿主 | 本插件级首选端点已落地:设置页的 `preferred-endpoint` select 让用户在本插件候选内选首选,两条封装每次 run 前把解析出的目标端点 id 作为 `sourceId` 传给宿主,未传时宿主仍取该能力的第一个端点;偏好不可用时只在本插件内回退首个启用候选,显式描述仍优先。宿主侧仍无用户级、跨插件的「某项能力默认用哪个端点」记录,`sourceId` 也未按调用方限定可选集合,拿到 `provider:run` 的插件仍可在其他插件声明的端点上发起调用;本插件的设置不约束其他调用方或会话主链路 | 宿主提供用户级或全局默认端点选择与按调用方限定的可选集合约束,并明确跨调用者的失败回退策略 |
+| 宿主全局 URL 策略与插件接受状态不同步 | 插件只在激活与 `settings.onChange` 触发的登记/刷新时观察 `registerSource` 是否抛错,并把结果记在已接受集合。宿主「允许局域网 http 供应端点」(`allowLanHttp`)是宿主全局开关,变更不会触发本插件 `settings.onChange`,插件不会立即重读或重新登记:此前被拒的自定义端点不会自动恢复,此前已接受的声明也不会随策略关闭自动移出候选,直到下次改动本插件设置或重新激活触发同步 | 宿主在全局 URL 策略变化时通知受影响的插件或重新校验/撤销旧声明,或提供可查询的当前已注册声明与策略状态的接口 |
 | `openai-chat` 剩余限制 | `text.generate` 与 `models.list` 已接通;`text.generate` 只支持文本内容,不支持 `image`/`document` 文件块、`tools` 与 `tool_calls` 增量、`thinking`/`search`/`title` 请求映射,也没有 `reasoning_effort`/`stream_options`;宿主现有用例为离线 fetch 桩,真实端点端到端未验证。详见 2.3 | 按需补齐多模态、工具增量与专属请求字段映射;在真实 OpenAI 兼容端点验证流式 `text.generate` 与 `models.list` |
 | doubao 未内置 | `schemas/examples/doubao.descriptor.json` 已按调研落成方言示例,但豆包的 `reasoning:think` 形态(type-toggle 加 effort-level 并存、responseField)超出本版 Schema 的单分叉表达,未内置注册 | Schema 演进后再评估;见 docs/spec.md 第八节 |
 

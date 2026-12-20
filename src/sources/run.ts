@@ -6,6 +6,7 @@
  * context.provider.run,引擎按该端点读凭证、调内核,插件拿不到端点描述里的凭证与请求对象。
  * 执行前按设置过滤停用端点并应用首选端点:每次 run 前读一遍 settings.values() 推导启停与偏好,
  * 不依赖设置变更回调送达;首选端点只在本插件的候选中生效,不可用时回退首个启用候选;
+ * 自定义端点只有宿主实际接受注册的 id 才进入候选,被宿主拒绝的地址不会被选中;
  * 显式传入 descriptor 时仍以该描述为准,目标端点被停用时按 endpoint-disabled 拒绝,不发 run、不花额度。
  * 密钥的存在性不参与插件侧判定:secret 字段在 values() 里完全不出现,
  * 无 Key 的端点由引擎在执行时抛 credential-missing,本层原样上抛。
@@ -14,7 +15,7 @@
  */
 
 import { BUILTIN_SOURCES, type SourceDescriptor } from './descriptor.js'
-import { readEndpointState } from './settings.js'
+import { readAcceptedCustomSourceIds, readEndpointState } from './settings.js'
 import { findReasoningThinkCapability, findTextGenerateCapability, findToolCapability } from './validate.js'
 import type {
   PluginContext,
@@ -193,14 +194,18 @@ const isNonEmpty = (value: unknown): value is string => typeof value === 'string
  *   按 endpoint-disabled 拒绝,不悄悄换端点(调用方的显式意图不覆盖停用开关);
  *   显式传自定义端点或第三方描述不查开关,按原样放行。
  * - 未传入时先按「启用的内置端点(优先级顺序)+ 自定义端点」得到候选:
- *   自定义端点没有独立开关,注册即视为启用,排在全部内置端点之后。
+ *   自定义端点没有独立开关,只有宿主已接受注册的才进入候选,排在全部内置端点之后;
+ *   插件结构校验通过但被宿主 URL 策略等拒绝的地址不在候选中。
+ *   尚未执行注册判定的夹具(accepted 集合未知)按旧口径把结构合法的自定义端点都列入候选。
  *   首选字段解析出的 preferredId 在候选中时选它;auto、未知值、设置读取失败,
- *   或首选端点被停用、自定义端点未配置或基址非法而不在候选中时,回退到原候选首项。
+ *   或首选端点被停用、自定义端点未配置、基址非法或未获宿主接受而不在候选中时,
+ *   回退到原候选首项(启用的内置端点优先,无可用内置时取首个已接受的自定义端点)。
  * - 全部停用(内置全关且没有可用的自定义端点)仍按 endpoint-disabled 拒绝,不受偏好影响。
  *
  * 目标描述决定本插件的校验口径、启停门槛与本次执行的 sourceId:两条封装把
  * 解析出的 target.id 传给 context.provider.run,宿主据此选择已注册端点;
- * 显式传入描述时同样以该描述的 id 为准。
+ * 显式传入描述时同样以该描述的 id 为准,不在本函数内按已接受集合过滤,
+ * 若该自定义描述未被宿主接受,执行时仍可能由宿主报错。
  */
 export const resolveTargetDescriptor = (
   context: PluginContext,
@@ -214,9 +219,14 @@ export const resolveTargetDescriptor = (
     }
     return preferred
   }
+  const acceptedCustomIds = readAcceptedCustomSourceIds()
+  const customCandidates =
+    acceptedCustomIds === null
+      ? state.customSources
+      : state.customSources.filter((descriptor) => acceptedCustomIds.has(descriptor.id))
   const candidates = [
     ...BUILTIN_SOURCES.filter((descriptor) => state.enabledBuiltinIds.includes(descriptor.id)),
-    ...state.customSources,
+    ...customCandidates,
   ]
   const first = candidates[0]
   if (first === undefined) {
@@ -232,7 +242,8 @@ export const resolveTargetDescriptor = (
  * 按描述执行一次文本生成。
  *
  * descriptor 缺省按 resolveTargetDescriptor 选:首选字段默认 auto 时取候选首项 deepseek-anthropic;
- * 首选端点可用时取它,偏好被停用或未配置时回退首个启用候选;limits 校验以 target 的描述为准。
+ * 首选端点可用时取它,偏好被停用、未配置或自定义端点未获宿主接受时回退首个启用候选;
+ * limits 校验以 target 的描述为准。
  * 解析出的 target.id 作为 options.sourceId 传给 context.provider.run,引擎按该端点执行并读凭证。
  * 引擎错误原样抛出:凭证缺失(credential-missing)、限流、协议错误由调用方按 error.code 处理。
  */
@@ -252,7 +263,7 @@ export const runTextGenerate = async (
  * 载荷没有可选参数;结果只保留模型 id,其余字段不进本层。
  * descriptor 缺省按 resolveTargetDescriptor 做一次启停门槛与首选端点判定:
  * 目标端点全部停用或显式传入的端点已停用时拒绝,不发 run;
- * 首选端点可用时取它,否则回退首个启用候选;
+ * 首选端点可用时取它,被停用、未配置或自定义端点未获宿主接受时回退首个启用候选;
  * 解析出的 target.id 作为 options.sourceId 传给 context.provider.run,引擎按该端点执行。
  * 引擎错误原样抛出。
  */
