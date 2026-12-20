@@ -1,6 +1,6 @@
 # 供应端点注册与调用封装设计
 
-> 状态:内置端点、注册、运行时校验、两条封装与设置表面(settings:surface)已落地;设置 secret 经 `sourceCredential` 映射写入供应端点凭证库(内置固定基址、自定义按 baseUrl 字段);宿主执行层已按 `format` 分派 `anthropic-messages` 与 `openai-chat`,两种格式的 `text.generate` 与 `models.list` 均已接通,`openai-chat` 的当前限制见 2.3 与第六节;端点选择语义、设置值变更推送与编辑后的重新注册时机仍是缺口,见第六节缺口清单。
+> 状态:内置端点、注册、运行时校验、两条封装与设置表面(settings:surface)已落地;设置 secret 经 `sourceCredential` 映射写入供应端点凭证库(内置固定基址、自定义按 baseUrl 字段);宿主执行层已按 `format` 分派 `anthropic-messages` 与 `openai-chat`,两种格式的 `text.generate` 与 `models.list` 均已接通,`openai-chat` 的当前限制见 2.3 与第六节;两条封装已把解析出的目标端点 id 作为 `options.sourceId` 传给宿主(未指定时宿主仍取该能力的第一个端点),界面级默认端点选择、设置值变更推送与编辑后的重新注册时机仍是缺口,见第六节缺口清单。
 > 本文记录机制与取舍理由;描述文件的结构口径见 [../spec.md](../spec.md),规范与 Schema 见 [../../specs/README.md](../../specs/README.md);三者冲突时以实现为准并当轮对齐。
 
 ## 一、定位与边界
@@ -10,7 +10,7 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 | 做 | 不做 |
 |:---:|:---:|
 | 内置三份端点描述并在激活时注册 | 不改写宿主的任何一次会话请求:不申请 `chat:request`,不声明挂载点 |
-| 提供文本生成与模型列表两条执行封装,执行前按设置过滤停用端点 | 不做端点选择:选择权在宿主,本版取注册表里该能力的第一个端点 |
+| 提供文本生成与模型列表两条执行封装,执行前按设置过滤停用端点,并把解析出的目标端点 id 作为 `options.sourceId` 传给 `context.provider.run` | 不自行执行请求:执行端点与凭证读取都在宿主,未指定 `sourceId` 时宿主仍取该能力的第一个端点 |
 | 经 `settings:surface` 登记设置表面 | 不读、不存、不传任何密钥:凭证由用户在宿主设置页填写,引擎在执行时读取,插件连「是否已配置」都看不到 |
 | 注册前对内置描述做一次运行时校验 | 不自行造 DOM:字段描述交宿主渲染,插件不碰控件、样式与 i18n |
 | 记录方言与引擎协议格式之间的映射 | 不做通用联网:只能打到注册表里的端点,不走 `net:fetch` |
@@ -86,7 +86,7 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 
 ## 五、两条封装
 
-`src/sources/run.ts` 提供两条封装,把「与协议无关的请求」对照描述校验后交给 `context.provider.run`:
+`src/sources/run.ts` 提供两条封装,把「与协议无关的请求」对照描述校验后连同解析出的目标端点 id 交给 `context.provider.run`(`options.sourceId`):
 
 | 封装 | 职责 | 失败口径 |
 |:---:|:---|:---|
@@ -95,7 +95,7 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 
 统一的两条边界:
 
-- **descriptor 缺省用 deepseek-anthropic。** 引擎按「该能力的第一个端点」选择执行端点,本插件按内置顺序先注册 deepseek-anthropic,校验口径与预期选择一致;其他插件若抢先声明了端点,选择会变,但「校验以描述为准」的口径不变,调用方可以显式传描述。
+- **descriptor 缺省用 deepseek-anthropic,并显式传给引擎。** `resolveTargetDescriptor` 未收到描述时按「启用的内置端点(内置优先级顺序)+ 自定义端点」取第一个,默认是 deepseek-anthropic;显式传入描述时校验口径与 `sourceId` 都取该描述。两条封装把 `target.id` 作为 `context.provider.run` 的 `options.sourceId` 传入,因此其他插件抢先声明端点不会改变本插件的执行目标;宿主未收到 `sourceId` 时仍取该能力在注册表里的第一个端点。
 - **引擎错误不吞、不重试、不降级。** `PluginCapabilityError`(未申请能力)、`PluginRateLimitError`(10 次/10 秒)、`PluginProviderRunError`(凭证缺失、能力未接通、协议错误等七类码)原样抛给调用方,由宿主侧的界面或调用方决定提示与降级。
 
 系统提示词的落位(`prompt:system` 的两种 mode)不由封装分支:载荷只有一份与协议无关的 `system` 字符串,顶层字段还是 messages 里的一条消息由内核按 format 组装,描述里的 `prompt:system` 声明用于校验与文档,不参与分支。
@@ -109,7 +109,7 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 | 字段描述 | `src/sources/settings.ts` 的 `SETTING_DESCRIPTOR` | 10 个字段:每个内置端点一个 `switch`(默认启用)与一个 `secret`(API Key,无默认值,`sourceCredential` 绑定该端点 id 与固定 baseUrl),加两个可选 `text`(自定义 OpenAI/Anthropic 兼容端点 baseUrl,默认空串,留空即不注册)及各自一个 `secret`(自定义端点 API Key,无默认值,`sourceCredential` 绑定自定义端点 id 与对应 baseUrl 字段键)。label 由插件直给,不占用宿主字典的 labelKey |
 | 登记 | `activate` → `registerSettingsSurface` | 与 `registerSource` 同法:只登记描述、不交控件;引擎整份拒绝(如 `PluginSettingsError`)时只写日志继续,不拖住端点注册;释放函数随引擎 disposer 集合,停用随引擎清理 |
 | 读侧 | `context.settings.values()` | 只读自身命名空间:覆盖值优先,否则默认值;`secret` 字段完全不返回,连「是否已配置」也不可见 |
-| 执行过滤 | `run.ts` 的 `resolveTargetDescriptor` | 每次 run 前重读 `values()` 推导启停:目标端点被停用按 `endpoint-disabled` 拒绝,不发 run、不花额度;未传描述时取「启用的内置端点 + 自定义端点」的第一个,全部停用同样拒绝 |
+| 执行过滤 | `run.ts` 的 `resolveTargetDescriptor` | 每次 run 前重读 `values()` 推导启停:目标端点被停用按 `endpoint-disabled` 拒绝,不发 run、不花额度;未传描述时取「启用的内置端点 + 自定义端点」的第一个,全部停用同样拒绝;解析出的目标端点 id 作为本次 `provider.run` 的 `sourceId` |
 | 自定义端点 | `CUSTOM_OPENAI_SOURCE` / `CUSTOM_ANTHROPIC_SOURCE` 模板 | 按设置的 baseUrl 实例化(去空白与尾部斜杠),过一遍 `validateSourceDescriptor` 后注册;模板只声明 `text:generate` 与 `prompt:system` 的最小能力集,不带 limits 与未经验证的能力 |
 
 可用性判定分两层,口径刻意不重叠:
@@ -129,7 +129,7 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 |:---:|:---|:---|
 | **设置值变更推送待宿主** | 宿主本轮没有变更推送能力:`settings.register` 只登记描述,没有值变化的回调或订阅。插件不轮询后台、也不自建缓存,而是在两条封装里每次 run 前重读一遍 `context.settings.values()`;启停过滤因此是准时的,但代价是每次执行多一次设置读取(同窗口 60 次/10 秒的限流内) | 宿主提供设置值变更事件或回调;落地后封装可改为登记回调 + 缓存,去掉逐次读取 |
 | **编辑后的重新注册时机** | 自定义端点按激活时的设置值注册进引擎注册表;设置页改动后,执行侧(`resolveTargetDescriptor`)立即跟随新值,但注册表里的登记还是激活时的旧值——填了 baseUrl 的自定义端点要等插件重新激活才进注册表,取消填写的自定义端点登记也不会撤销 | 宿主提供重新激活或声明刷新途径;落地后 `registerCustomSources` 可在变更时重跑 |
-| 端点选择语义 | 本版引擎取注册表里该能力的第一个端点,插件不能指定端点;多插件同时声明时归属随激活顺序变化,引擎文档已把这列为待决项。本插件的启停过滤只能决定「要不要拒绝」,不能决定「用哪个端点」 | 宿主明确「可选集合按插件限定」还是「由用户指定本次用哪个端点」 |
+| 界面默认选择与端点归属待宿主 | 显式选择已落地:两条封装把解析出的目标端点 id 作为 `sourceId` 传给宿主,未传时宿主仍取该能力的第一个端点;但宿主没有界面记录「某项能力默认用哪个端点」,`sourceId` 也未按插件限定可选集合,拿到 `provider:run` 的插件仍可在其他插件声明的端点上发起调用 | 宿主提供用户级默认端点选择与按插件的可选集合约束;失败回退策略仍未定 |
 | `openai-chat` 剩余限制 | `text.generate` 与 `models.list` 已接通;`text.generate` 只支持文本内容,不支持 `image`/`document` 文件块、`tools` 与 `tool_calls` 增量、`thinking`/`search`/`title` 请求映射,也没有 `reasoning_effort`/`stream_options`;宿主现有用例为离线 fetch 桩,真实端点端到端未验证。详见 2.3 | 按需补齐多模态、工具增量与专属请求字段映射;在真实 OpenAI 兼容端点验证流式 `text.generate` 与 `models.list` |
 | doubao 未内置 | `schemas/examples/doubao.descriptor.json` 已按调研落成方言示例,但豆包的 `reasoning:think` 形态(type-toggle 加 effort-level 并存、responseField)超出本版 Schema 的单分叉表达,未内置注册 | Schema 演进后再评估;见 docs/spec.md 第八节 |
 

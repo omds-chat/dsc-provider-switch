@@ -375,8 +375,8 @@ export const CUSTOM_ANTHROPIC_SOURCE: SourceDescriptor = {
 
 /**
  * 激活时按顺序注册的内置端点。
- * 顺序即引擎注册表的声明顺序:引擎按「该能力的第一个端点」选择执行端点,
- * deepseek-anthropic 排第一,作为本插件的默认端点。
+ * 顺序即激活时的注册顺序与默认优先级:未显式传描述时取第一个启用的内置端点,
+ * deepseek-anthropic 排第一,作为本插件的默认端点;两条封装把解析出的目标端点 id 作为 sourceId 传给宿主。
  * doubao 描述(schemas/examples/doubao.descriptor.json)只作方言示例,不内置注册;
  * 自定义端点模板也不在 BUILTIN_SOURCES 里:它们不是优先级候选,
  * 只有设置里填了 baseUrl 才实例化注册,排在全部内置端点之后。

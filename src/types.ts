@@ -129,6 +129,13 @@ export type ProviderRunResult =
   | { readonly kind: 'stream'; readonly events: AsyncIterable<SourceStreamEvent> }
   | { readonly kind: 'models'; readonly models: readonly SourceModel[] }
 
+/** provider.run 的调用选项;sourceId 缺省时宿主取该能力在注册表里的第一个端点 */
+export interface ProviderRunOptions {
+  readonly signal?: AbortSignal
+  /** 本次执行选用的已注册端点 id;通常是 resolveTargetDescriptor 解析出的目标端点 id */
+  readonly sourceId?: string
+}
+
 /**
  * 能力 provider:source 与 provider:run 暴露的上下文成员。
  * registerSource 只登记描述(限流 50 次/10 秒,仅登记);run 发起执行
@@ -141,17 +148,17 @@ export interface PluginProviderApi {
   run(
     capability: 'text.generate',
     payload: TextGeneratePayload,
-    options?: { readonly signal?: AbortSignal },
+    options?: ProviderRunOptions,
   ): Promise<ProviderRunResult>
   run(
     capability: 'models.list',
     payload: ModelsListPayload,
-    options?: { readonly signal?: AbortSignal },
+    options?: ProviderRunOptions,
   ): Promise<ProviderRunResult>
   run(
     capability: SourceCapabilityId,
     payload: TextGeneratePayload | ModelsListPayload,
-    options?: { readonly signal?: AbortSignal },
+    options?: ProviderRunOptions,
   ): Promise<ProviderRunResult>
 }
 

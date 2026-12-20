@@ -31,6 +31,7 @@ import {
 import type {
   EngineSourceDescriptor,
   PluginContext,
+  ProviderRunOptions,
   ProviderRunResult,
   SettingDescriptor,
   SourceDescriptor,
@@ -41,7 +42,11 @@ import type {
 interface FakeContext {
   readonly context: PluginContext
   readonly registered: EngineSourceDescriptor[]
-  readonly runs: { readonly capability: string; readonly payload: unknown }[]
+  readonly runs: {
+    readonly capability: string
+    readonly payload: unknown
+    readonly options: ProviderRunOptions | undefined
+  }[]
   readonly logs: string[]
   readonly settingValues: Record<string, string | number | boolean>
   registeredSettingDescriptor: SettingDescriptor | null
@@ -51,7 +56,7 @@ interface FakeContext {
 
 const createFakeContext = (): FakeContext => {
   const registered: EngineSourceDescriptor[] = []
-  const runs: { capability: string; payload: unknown }[] = []
+  const runs: { capability: string; payload: unknown; options: ProviderRunOptions | undefined }[] = []
   const logs: string[] = []
   const settingValues: Record<string, string | number | boolean> = {}
   let registeredSettingDescriptor: SettingDescriptor | null = null
@@ -82,8 +87,8 @@ const createFakeContext = (): FakeContext => {
       registerSource: (descriptor) => {
         registered.push(descriptor)
       },
-      run: async (capability: string, payload: unknown) => {
-        runs.push({ capability, payload })
+      run: async (capability: string, payload: unknown, options?: ProviderRunOptions) => {
+        runs.push({ capability, payload, options })
         const runError = runErrors.shift()
         if (runError !== undefined) {
           throw runError
@@ -325,8 +330,41 @@ test('runTextGenerate: 停用默认端点后落到下一个启用的内置端点
   fake.settingValues[enabledFieldKey(DEEPSEEK_ANTHROPIC_SOURCE.id)] = false
   await runTextGenerate(fake.context, { model: 'deepseek-chat', messages: [] })
   assert.equal(fake.runs.length, 1)
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: 'openai' })
   // 校验口径随之切换:openai 描述的 maxTokens 无上界,393216 不被拒
   await runTextGenerate(fake.context, { model: 'deepseek-chat', messages: [], maxTokens: 393216 })
+  assert.deepEqual(fake.runs[1]?.options, { sourceId: 'openai' })
+})
+
+test('runTextGenerate: 启用 openai 并停用 deepseek 时 sourceId 为 openai', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[enabledFieldKey(DEEPSEEK_ANTHROPIC_SOURCE.id)] = false
+  fake.settingValues[enabledFieldKey(OPENAI_SOURCE.id)] = true
+  await runTextGenerate(fake.context, { model: 'gpt-test', messages: [] })
+  assert.equal(fake.runs.length, 1)
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: 'openai' })
+})
+
+test('runTextGenerate: 显式 descriptor 时 sourceId 取该描述的 id', async () => {
+  reset()
+  const fake = createFakeContext()
+  await runTextGenerate(
+    fake.context,
+    { model: 'claude', messages: [], maxTokens: 1024 },
+    ANTHROPIC_SOURCE,
+  )
+  assert.equal(fake.runs.length, 1)
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: 'anthropic' })
+})
+
+test('runTextGenerate: 显式自定义描述时 sourceId 取自定义端点 id', async () => {
+  reset()
+  const fake = createFakeContext()
+  const custom = withCustomBaseUrl(CUSTOM_OPENAI_SOURCE, 'https://gw.example.com/v1')
+  await runTextGenerate(fake.context, { model: 'gpt-test', messages: [] }, custom)
+  assert.equal(fake.runs.length, 1)
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: 'custom-openai' })
 })
 
 test('runTextGenerate: 显式传入被停用的端点按 endpoint-disabled 拒绝', async () => {
@@ -363,6 +401,7 @@ test('runTextGenerate: 全部内置停用时落到可用的自定义端点', asy
   fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://gw.example.com/v1'
   await runTextGenerate(fake.context, { model: 'deepseek-chat', messages: [] })
   assert.equal(fake.runs.length, 1)
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: 'custom-openai' })
 })
 
 test('resolveTargetDescriptor: 显式传自定义端点不查开关', () => {
@@ -404,6 +443,50 @@ test('runModelsList: 启停过滤通过后照常执行', async () => {
   const ids = await runModelsList(fake.context)
   assert.deepEqual([...ids], ['m1'])
   assert.equal(fake.runs[0]?.capability, 'models.list')
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: 'openai' })
+})
+
+test('runModelsList: 启用 openai 并停用 deepseek 时 sourceId 为 openai', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[enabledFieldKey(DEEPSEEK_ANTHROPIC_SOURCE.id)] = false
+  fake.settingValues[enabledFieldKey(OPENAI_SOURCE.id)] = true
+  fake.runResults.push({ kind: 'models', models: [{ id: 'm-openai' }] })
+  const ids = await runModelsList(fake.context)
+  assert.deepEqual([...ids], ['m-openai'])
+  assert.equal(fake.runs.length, 1)
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: 'openai' })
+})
+
+test('runModelsList: 显式 descriptor 时 sourceId 取该描述的 id', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.runResults.push({ kind: 'models', models: [{ id: 'm1' }] })
+  await runModelsList(fake.context, ANTHROPIC_SOURCE)
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: 'anthropic' })
+})
+
+test('runModelsList: 显式自定义描述时 sourceId 取自定义端点 id', async () => {
+  reset()
+  const fake = createFakeContext()
+  const custom = withCustomBaseUrl(CUSTOM_OPENAI_SOURCE, 'https://gw.example.com/v1')
+  fake.runResults.push({ kind: 'models', models: [] })
+  await runModelsList(fake.context, custom)
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: 'custom-openai' })
+})
+
+test('runModelsList: 全部内置停用时 sourceId 取可用的自定义端点', async () => {
+  reset()
+  const fake = createFakeContext()
+  for (const descriptor of BUILTIN_SOURCES) {
+    fake.settingValues[enabledFieldKey(descriptor.id)] = false
+  }
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://gw.example.com/v1'
+  fake.runResults.push({ kind: 'models', models: [{ id: 'm-custom' }] })
+  const ids = await runModelsList(fake.context)
+  assert.deepEqual([...ids], ['m-custom'])
+  assert.equal(fake.runs.length, 1)
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: 'custom-openai' })
 })
 
 test('settings.values() 抛错时按未配置处理:内置全启用,自定义不推导', async () => {

@@ -2,8 +2,8 @@
  * context.provider.run 的两条封装:text.generate 的组装与执行、models.list 的执行。
  *
  * 组装是纯函数:把与协议无关的请求对照描述的 text:generate 声明逐项校验,
- * 产出引擎载荷;执行把载荷交给 context.provider.run,引擎选端点、读凭证、
- * 调内核,插件拿不到端点描述里的凭证与请求对象。
+ * 产出引擎载荷;执行把载荷连同解析出的目标端点 id 作为 sourceId 交给
+ * context.provider.run,引擎按该端点读凭证、调内核,插件拿不到端点描述里的凭证与请求对象。
  * 执行前按设置过滤停用端点:每次 run 前读一遍 settings.values() 推导启停
  * (宿主没有变更推送),目标端点被停用时按 endpoint-disabled 拒绝,不发 run、不花额度。
  * 密钥的存在性不参与插件侧判定:secret 字段在 values() 里完全不出现,
@@ -195,8 +195,9 @@ const isNonEmpty = (value: unknown): value is string => typeof value === 'string
  *   自定义端点没有独立开关,注册即视为启用,排在全部内置端点之后。
  * - 全部停用(内置全关且没有可用的自定义端点)按 endpoint-disabled 拒绝。
  *
- * 目标描述只决定本插件的校验口径与启停门槛;引擎仍按注册表自行选端点,
- * 插件不能指定执行端点,见设计文档第六节的端点选择缺口。
+ * 目标描述决定本插件的校验口径、启停门槛与本次执行的 sourceId:两条封装把
+ * 解析出的 target.id 传给 context.provider.run,宿主据此选择已注册端点;
+ * 显式传入描述时同样以该描述的 id 为准。
  */
 export const resolveTargetDescriptor = (
   context: PluginContext,
@@ -224,9 +225,9 @@ export const resolveTargetDescriptor = (
 /**
  * 按描述执行一次文本生成。
  *
- * descriptor 缺省按 resolveTargetDescriptor 选:设置全默认时取 deepseek-anthropic
- * (本插件按内置顺序先注册它,校验口径与引擎「该能力的第一个端点」的预期选择一致);
+ * descriptor 缺省按 resolveTargetDescriptor 选:设置全默认时取 deepseek-anthropic;
  * 停用或启用了别的端点时取第一个启用的端点,limits 校验以该端点的描述为准。
+ * 解析出的 target.id 作为 options.sourceId 传给 context.provider.run,引擎按该端点执行并读凭证。
  * 引擎错误原样抛出:凭证缺失(credential-missing)、限流、协议错误由调用方按 error.code 处理。
  */
 export const runTextGenerate = async (
@@ -236,7 +237,7 @@ export const runTextGenerate = async (
 ): Promise<ProviderRunResult> => {
   const target = resolveTargetDescriptor(context, descriptor)
   const payload = assembleTextGeneratePayload(target, request)
-  return context.provider.run('text.generate', payload)
+  return context.provider.run('text.generate', payload, { sourceId: target.id })
 }
 
 /**
@@ -245,15 +246,15 @@ export const runTextGenerate = async (
  * 载荷没有可选参数;结果只保留模型 id,其余字段不进本层。
  * descriptor 缺省按 resolveTargetDescriptor 做一次启停门槛判定:
  * 目标端点全部停用或显式传入的端点已停用时拒绝,不发 run;
- * 引擎在执行期仍按注册表自行选端点,插件不能指定。
+ * 解析出的 target.id 作为 options.sourceId 传给 context.provider.run,引擎按该端点执行。
  * 引擎错误原样抛出。
  */
 export const runModelsList = async (
   context: PluginContext,
   descriptor?: SourceDescriptor,
 ): Promise<readonly string[]> => {
-  resolveTargetDescriptor(context, descriptor)
-  const result = await context.provider.run('models.list', {})
+  const target = resolveTargetDescriptor(context, descriptor)
+  const result = await context.provider.run('models.list', {}, { sourceId: target.id })
   if (result.kind !== 'models') {
     throw new SourceAssemblyError('invalid-request', 'models.list 返回了非模型清单结果')
   }

@@ -9,7 +9,13 @@ export * from './sources/validate.js'
 export * from './sources/run.js'
 export * from './sources/register.js'
 export * from './sources/settings.js'
-export type { PluginContext, PluginManifest, ProviderRunResult, TextGeneratePayload } from './types.js'
+export type {
+  PluginContext,
+  PluginManifest,
+  ProviderRunOptions,
+  ProviderRunResult,
+  TextGeneratePayload,
+} from './types.js'
 
 /** 是否已激活;重复激活直接跳过,与引擎的生命周期语义一致 */
 let active = false

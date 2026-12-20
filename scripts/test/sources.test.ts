@@ -27,6 +27,7 @@ import {
 import type {
   EngineSourceDescriptor,
   PluginContext,
+  ProviderRunOptions,
   ProviderRunResult,
   SourceDescriptor,
   TextGeneratePayload,
@@ -43,6 +44,7 @@ const readRepoJson = (relativePath: string): unknown =>
 interface RecordedCall {
   readonly capability: string
   readonly payload: unknown
+  readonly options: ProviderRunOptions | undefined
 }
 
 interface FakeContext {
@@ -85,8 +87,8 @@ const createFakeContext = (): FakeContext => {
       registerSource: (descriptor) => {
         registered.push(descriptor)
       },
-      run: async (capability: string, payload: unknown) => {
-        runs.push({ capability, payload })
+      run: async (capability: string, payload: unknown, options?: ProviderRunOptions) => {
+        runs.push({ capability, payload, options })
         const runError = runErrors.shift()
         if (runError !== undefined) {
           throw runError
@@ -369,6 +371,7 @@ test('runTextGenerate: 载荷交给 provider.run,结果原样返回', async () =
   assert.deepEqual(events, ['text', 'end'])
   assert.equal(runs.length, 1)
   assert.equal(runs[0]?.capability, 'text.generate')
+  assert.deepEqual(runs[0]?.options, { sourceId: 'deepseek-anthropic' })
   const payload = runs[0]?.payload as TextGeneratePayload
   assert.equal(payload.model, 'deepseek-chat')
   assert.equal(payload.maxTokens, 1024)
@@ -395,6 +398,26 @@ test('runTextGenerate: 引擎错误原样抛出', async () => {
   )
 })
 
+test('runTextGenerate: 显式 descriptor 时 sourceId 取该描述的 id', async () => {
+  reset()
+  const { context, runs } = createFakeContext()
+  await runTextGenerate(
+    context,
+    { model: 'claude', messages: [], maxTokens: 1024 },
+    ANTHROPIC_SOURCE,
+  )
+  assert.equal(runs.length, 1)
+  assert.equal(runs[0]?.capability, 'text.generate')
+  assert.deepEqual(runs[0]?.options, { sourceId: 'anthropic' })
+})
+
+test('runTextGenerate: 显式传入 openai 描述时 sourceId 取 openai', async () => {
+  reset()
+  const { context, runs } = createFakeContext()
+  await runTextGenerate(context, { model: 'gpt-test', messages: [] }, OPENAI_SOURCE)
+  assert.deepEqual(runs[0]?.options, { sourceId: 'openai' })
+})
+
 test('runModelsList: 返回模型 id 列表', async () => {
   reset()
   const { context, runs, runResults } = createFakeContext()
@@ -404,6 +427,19 @@ test('runModelsList: 返回模型 id 列表', async () => {
   assert.equal(runs.length, 1)
   assert.equal(runs[0]?.capability, 'models.list')
   assert.deepEqual(runs[0]?.payload, {})
+  assert.deepEqual(runs[0]?.options, { sourceId: 'deepseek-anthropic' })
+})
+
+test('runModelsList: 显式 descriptor 时 sourceId 取该描述的 id', async () => {
+  reset()
+  const { context, runs, runResults } = createFakeContext()
+  runResults.push({ kind: 'models', models: [{ id: 'm1' }] })
+  const ids = await runModelsList(context, OPENAI_SOURCE)
+  assert.deepEqual([...ids], ['m1'])
+  assert.equal(runs.length, 1)
+  assert.equal(runs[0]?.capability, 'models.list')
+  assert.deepEqual(runs[0]?.payload, {})
+  assert.deepEqual(runs[0]?.options, { sourceId: 'openai' })
 })
 
 test('runModelsList: 结果形态不符时拒绝', async () => {
