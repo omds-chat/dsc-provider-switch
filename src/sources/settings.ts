@@ -21,7 +21,13 @@ import {
   type SourceDescriptor,
 } from './descriptor.js'
 import { validateSourceDescriptor } from './validate.js'
-import type { PluginContext, SettingDescriptor, SettingFieldDescriptor, SettingValue } from '../types.js'
+import type {
+  PluginContext,
+  SettingDescriptor,
+  SettingFieldDescriptor,
+  SettingSourceCredential,
+  SettingValue,
+} from '../types.js'
 
 /** 内置端点的启用开关字段键:<端点 id>-enabled */
 export const enabledFieldKey = (id: string): string => id + '-enabled'
@@ -42,10 +48,15 @@ const switchField = (descriptor: SourceDescriptor): SettingFieldDescriptor => ({
   default: true,
 })
 
-const secretField = (id: string, label: string): SettingFieldDescriptor => ({
+const secretField = (
+  id: string,
+  label: string,
+  sourceCredential: SettingSourceCredential,
+): SettingFieldDescriptor => ({
   key: apiKeyFieldKey(id),
   type: 'secret',
   label,
+  sourceCredential,
 })
 
 const textBaseUrlField = (key: string, label: string): SettingFieldDescriptor => ({
@@ -59,25 +70,44 @@ const textBaseUrlField = (key: string, label: string): SettingFieldDescriptor =>
 /**
  * 设置表面描述,激活期登记给宿主渲染表单。
  * 每个内置端点一个启用开关(默认启用)与一个 API Key 输入(无默认值,
- * 引擎只在执行时读);两个自定义端点各一个可选 baseUrl 文本输入,
- * 留空即不注册。8 个字段,远离引擎的 32 字段与 8 KB 上限。
+ * 引擎只在执行时读);两个自定义端点各一个可选 baseUrl 文本输入与一个 API Key 输入,
+ * baseUrl 留空即不注册。secret 字段的 sourceCredential 映射让宿主把值写入
+ * 供应端点凭证库:内置端点绑定各自固定基址,自定义端点绑定同份描述里的 baseUrl 字段。
+ * 10 个字段,远离引擎的 32 字段与 8 KB 上限。
  */
 export const SETTING_DESCRIPTOR: SettingDescriptor = {
   fields: [
     switchField(DEEPSEEK_ANTHROPIC_SOURCE),
-    secretField('deepseek-anthropic', 'DeepSeek API Key(Anthropic 形态)'),
+    secretField(DEEPSEEK_ANTHROPIC_SOURCE.id, 'DeepSeek API Key(Anthropic 形态)', {
+      sourceId: DEEPSEEK_ANTHROPIC_SOURCE.id,
+      baseUrl: DEEPSEEK_ANTHROPIC_SOURCE.endpoints.base,
+    }),
     switchField(OPENAI_SOURCE),
-    secretField('openai', 'OpenAI API Key'),
+    secretField(OPENAI_SOURCE.id, 'OpenAI API Key', {
+      sourceId: OPENAI_SOURCE.id,
+      baseUrl: OPENAI_SOURCE.endpoints.base,
+    }),
     switchField(ANTHROPIC_SOURCE),
-    secretField('anthropic', 'Anthropic API Key'),
+    secretField(ANTHROPIC_SOURCE.id, 'Anthropic API Key', {
+      sourceId: ANTHROPIC_SOURCE.id,
+      baseUrl: ANTHROPIC_SOURCE.endpoints.base,
+    }),
     textBaseUrlField(
       CUSTOM_OPENAI_URL_FIELD_KEY,
       '自定义 OpenAI 兼容端点 baseUrl(留空不注册)',
     ),
+    secretField(CUSTOM_OPENAI_SOURCE.id, '自定义 OpenAI 兼容端点 API Key', {
+      sourceId: CUSTOM_OPENAI_SOURCE.id,
+      baseUrlFieldKey: CUSTOM_OPENAI_URL_FIELD_KEY,
+    }),
     textBaseUrlField(
       CUSTOM_ANTHROPIC_URL_FIELD_KEY,
       '自定义 Anthropic 兼容端点 baseUrl(留空不注册)',
     ),
+    secretField(CUSTOM_ANTHROPIC_SOURCE.id, '自定义 Anthropic 兼容端点 API Key', {
+      sourceId: CUSTOM_ANTHROPIC_SOURCE.id,
+      baseUrlFieldKey: CUSTOM_ANTHROPIC_URL_FIELD_KEY,
+    }),
   ],
 }
 

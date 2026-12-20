@@ -1,6 +1,6 @@
 # 供应端点注册与调用封装设计
 
-> 状态:内置端点、注册、运行时校验、两条封装与设置表面(settings:surface)已落地;宿主执行层已按 `format` 分派 `anthropic-messages` 与 `openai-chat`,两种格式的 `text.generate` 与 `models.list` 均已接通,`openai-chat` 的当前限制见 2.3 与第六节;端点选择语义、设置值变更推送与编辑后的重新注册时机仍是缺口,见第六节缺口清单。
+> 状态:内置端点、注册、运行时校验、两条封装与设置表面(settings:surface)已落地;设置 secret 经 `sourceCredential` 映射写入供应端点凭证库(内置固定基址、自定义按 baseUrl 字段);宿主执行层已按 `format` 分派 `anthropic-messages` 与 `openai-chat`,两种格式的 `text.generate` 与 `models.list` 均已接通,`openai-chat` 的当前限制见 2.3 与第六节;端点选择语义、设置值变更推送与编辑后的重新注册时机仍是缺口,见第六节缺口清单。
 > 本文记录机制与取舍理由;描述文件的结构口径见 [../spec.md](../spec.md),规范与 Schema 见 [../../specs/README.md](../../specs/README.md);三者冲突时以实现为准并当轮对齐。
 
 ## 一、定位与边界
@@ -106,7 +106,7 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 
 | 环节 | 落点 | 说明 |
 |:---:|:---:|:---|
-| 字段描述 | `src/sources/settings.ts` 的 `SETTING_DESCRIPTOR` | 8 个字段:每个内置端点一个 `switch`(默认启用)与一个 `secret`(API Key,无默认值),加两个可选 `text`(自定义 OpenAI/Anthropic 兼容端点 baseUrl,默认空串,留空即不注册)。label 由插件直给,不占用宿主字典的 labelKey |
+| 字段描述 | `src/sources/settings.ts` 的 `SETTING_DESCRIPTOR` | 10 个字段:每个内置端点一个 `switch`(默认启用)与一个 `secret`(API Key,无默认值,`sourceCredential` 绑定该端点 id 与固定 baseUrl),加两个可选 `text`(自定义 OpenAI/Anthropic 兼容端点 baseUrl,默认空串,留空即不注册)及各自一个 `secret`(自定义端点 API Key,无默认值,`sourceCredential` 绑定自定义端点 id 与对应 baseUrl 字段键)。label 由插件直给,不占用宿主字典的 labelKey |
 | 登记 | `activate` → `registerSettingsSurface` | 与 `registerSource` 同法:只登记描述、不交控件;引擎整份拒绝(如 `PluginSettingsError`)时只写日志继续,不拖住端点注册;释放函数随引擎 disposer 集合,停用随引擎清理 |
 | 读侧 | `context.settings.values()` | 只读自身命名空间:覆盖值优先,否则默认值;`secret` 字段完全不返回,连「是否已配置」也不可见 |
 | 执行过滤 | `run.ts` 的 `resolveTargetDescriptor` | 每次 run 前重读 `values()` 推导启停:目标端点被停用按 `endpoint-disabled` 拒绝,不发 run、不花额度;未传描述时取「启用的内置端点 + 自定义端点」的第一个,全部停用同样拒绝 |
@@ -117,15 +117,18 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 - **插件层只判启停。** 开关字段的读取口径是 `!== false` 即启用:缺省与类型异常都按默认启用,设置读取失败(如能力异常)时整份按未配置处理,不让设置表面的故障挡住执行主链路。
 - **引擎层判密钥。** `secret` 字段对插件完全不可见,插件不猜、也不问「有没有 Key」;无 Key 的端点由引擎在执行时抛 `PluginProviderRunError` 的 `credential-missing`,两条封装原样上抛。停用优先于凭证:端点被停用时连执行都不发起,轮不到凭证判定。
 
-两条能力分开申请的理由不变;`settings:surface` 单独第三条:它只交描述,写侧在宿主的 `engine.pluginSettings(pluginId)` 门面,插件读不到密钥,与前两条互不授受。
+凭证接线由宿主的显式映射完成:本插件只在 5 个 `secret` 字段上声明 `sourceCredential`,不读取也不保存密钥。宿主在 `pluginSettings.set` 保存映射字段时解析 baseUrl(固定值,或同份描述里 baseUrl 字段当前生效值)并调用 `writeSourceCredential`,写入与 `provider:run` 读取相同的「端点 id + 规范化 baseUrl」键;`secretConfigured` 取 `readSourceCredential` 的 `status === 'ok'`,`reset` / `resetAll` 只清除当前映射基址的对应记录。自定义端点 baseUrl 修改后旧基址的凭证不会自动迁移或清理,新基址读不到旧 Key(同 sourceId 的旧记录会得到 stale),需要重新填写;这是既有 stale 保护的一部分。
+
+两条能力分开申请的理由不变;`settings:surface` 单独第三条:它只交描述,写侧在宿主的 `engine.pluginSettings(pluginId)` 门面(带 `sourceCredential` 映射的 secret 由该门面写入供应端点凭证库),插件读不到密钥,与前两条互不授受。
 
 ## 六、缺口与未定稿
+
+原「自定义端点没有密钥字段」缺口已由 10 字段描述中的两个自定义端点 `secret` 字段及其 `sourceCredential` 映射补齐;其余缺口如下。
 
 | 缺口 | 现状 | 需要什么 |
 |:---:|:---|:---|
 | **设置值变更推送待宿主** | 宿主本轮没有变更推送能力:`settings.register` 只登记描述,没有值变化的回调或订阅。插件不轮询后台、也不自建缓存,而是在两条封装里每次 run 前重读一遍 `context.settings.values()`;启停过滤因此是准时的,但代价是每次执行多一次设置读取(同窗口 60 次/10 秒的限流内) | 宿主提供设置值变更事件或回调;落地后封装可改为登记回调 + 缓存,去掉逐次读取 |
 | **编辑后的重新注册时机** | 自定义端点按激活时的设置值注册进引擎注册表;设置页改动后,执行侧(`resolveTargetDescriptor`)立即跟随新值,但注册表里的登记还是激活时的旧值——填了 baseUrl 的自定义端点要等插件重新激活才进注册表,取消填写的自定义端点登记也不会撤销 | 宿主提供重新激活或声明刷新途径;落地后 `registerCustomSources` 可在变更时重跑 |
-| **自定义端点没有密钥字段** | 设置表面只给两个自定义 baseUrl 文本输入,没有对应的 `secret` 字段:用户填了 baseUrl 却无处填 Key,自定义端点执行时必然报 `credential-missing`;内置端点的密钥字段清单按任务口径固定为三条,不擅自扩 | 确认自定义端点的密钥填写口径:补两个 `secret` 字段,或宿主把凭证填写统一收进端点详情页 |
 | 端点选择语义 | 本版引擎取注册表里该能力的第一个端点,插件不能指定端点;多插件同时声明时归属随激活顺序变化,引擎文档已把这列为待决项。本插件的启停过滤只能决定「要不要拒绝」,不能决定「用哪个端点」 | 宿主明确「可选集合按插件限定」还是「由用户指定本次用哪个端点」 |
 | `openai-chat` 剩余限制 | `text.generate` 与 `models.list` 已接通;`text.generate` 只支持文本内容,不支持 `image`/`document` 文件块、`tools` 与 `tool_calls` 增量、`thinking`/`search`/`title` 请求映射,也没有 `reasoning_effort`/`stream_options`;宿主现有用例为离线 fetch 桩,真实端点端到端未验证。详见 2.3 | 按需补齐多模态、工具增量与专属请求字段映射;在真实 OpenAI 兼容端点验证流式 `text.generate` 与 `models.list` |
 | doubao 未内置 | `schemas/examples/doubao.descriptor.json` 已按调研落成方言示例,但豆包的 `reasoning:think` 形态(type-toggle 加 effort-level 并存、responseField)超出本版 Schema 的单分叉表达,未内置注册 | Schema 演进后再评估;见 docs/spec.md 第八节 |
@@ -140,6 +143,7 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 | 流式事件与模型清单形态 | `dsc-core/sources.ts`:text / thinking / title / end 四类事件;models 只含 id |
 | DeepSeek Anthropic 形态路径与鉴权 | `services/api/client.ts` 第 15 行(/anthropic/v1)、第 85 行(x-api-key)、`verifyApiKey`(`GET /models`) |
 | `settings:surface` 能力与上下文成员 | 引擎 `dsc-plugin-engine/capabilities.ts` 的 'settings:surface' 策略行(登记与读取共用 60 次/10 秒)与 `settings.register` / `settings.values` 的装配;`types.ts` 的 `SettingsCapability` |
-| 设置字段的类型与校验 | 引擎 `dsc-plugin-engine/pluginSettings.ts`:`SettingFieldType` 五类、`SETTING_KEY_PATTERN`、secret 无默认值(default-forbidden)、非 secret 必有 default(invalid-default)、上限 32 字段 / 8 KB |
+| 设置字段的类型与校验 | 引擎 `dsc-plugin-engine/pluginSettings.ts`:`SettingFieldType` 五类、`SETTING_KEY_PATTERN`、secret 无默认值(default-forbidden)、非 secret 必有 default(invalid-default)、上限 32 字段 / 8 KB(含 `sourceCredential` 映射) |
+| secret 到供应端点凭证的映射 | 引擎 `pluginSettings.ts` 的 `SettingSourceCredential` 与 `checkSettingDescriptor`:`sourceCredential` 仅 secret 可带,`sourceId` 按 `isSourceId` 校验,`baseUrl` 与 `baseUrlFieldKey` 二选一,引用字段须为同份描述的 text;非法按 `invalid-source-credential` 拒绝。写、读状态与清理分别经 `credentials.ts` 的 `writeSourceCredential` / `readSourceCredential` / `clearSourceCredential` |
 | 值的两层语义与 secret 不可见 | `pluginSettings.ts` 的 `pluginSettingValuesForPlugin`:secret 字段对插件完全不返回;`PluginSettingsFacade.values()` 的 `secretConfigured` 只给宿主门面,不进插件上下文 |
 | `openai-chat` 执行与限制 | 引擎 `dsc-core/sources.ts` 的 `assembleOpenAIChatRequest`、`generateOpenAIChatTextStream`、`listOpenAIChatModels`;离线用例 `sources.openai.test.ts` 使用 fetch 桩 |

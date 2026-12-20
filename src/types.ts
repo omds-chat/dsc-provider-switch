@@ -164,6 +164,20 @@ export type SettingFieldType = 'switch' | 'select' | 'number' | 'text' | 'secret
 export type SettingValue = string | number | boolean
 
 /**
+ * secret 字段到宿主供应端点凭证库的显式映射,与宿主
+ * dsc-plugin-engine/pluginSettings.ts 的 SettingSourceCredential 对齐。
+ * baseUrl 与 baseUrlFieldKey 二选一:前者是固定基址,后者指向同份描述里的 text 字段。
+ */
+export interface SettingSourceCredential {
+  /** 供应端点 id,与 provider.run 读取凭证时的 sourceId 相同 */
+  readonly sourceId: string
+  /** 固定基址 */
+  readonly baseUrl?: string
+  /** 同份描述里的 text 字段键,保存时以该字段的生效值作为基址 */
+  readonly baseUrlFieldKey?: string
+}
+
+/**
  * 单个设置字段的描述,只收录本插件用到的成员,完整契约以引擎的
  * dsc-plugin-engine/pluginSettings.ts 为准。
  * secret 字段不得有 default:密钥明文只写不读,读侧只回答「是否已配置」。
@@ -178,6 +192,8 @@ export interface SettingFieldDescriptor {
   readonly default?: SettingValue
   /** text 的长度上限 */
   readonly maxLength?: number
+  /** secret 字段的供应端点凭证映射;仅 secret 字段可带 */
+  readonly sourceCredential?: SettingSourceCredential
 }
 
 /** 一份设置表面描述;同一插件只保留最后登记的一份 */

@@ -42,8 +42,8 @@ DeepSeek 为什么取 `anthropic-compatible`、方言到引擎描述的转换规
 ## 使用方式
 
 - **安装后自动注册端点。** 插件激活即按内置顺序登记三个端点,声明不发起任何网络请求;插件拿不到密钥,密钥只由引擎在执行时读取。
-- **在宿主设置页配置。** 已安装插件列表 → 点插件名进详情页 → 宿主按描述渲染表单。每个内置端点一个「启用」开关与一个 API Key 输入(只写不读,是否已配置只有宿主知道);「自定义 OpenAI 兼容端点 baseUrl」与「自定义 Anthropic 兼容端点 baseUrl」两个可选输入,留空即不注册自定义端点。设置值由宿主落盘,保存后生效。
-- **两条封装供调用方使用。** `runTextGenerate` 校验参数声明、取值范围与能力支持后组装载荷,失败抛带 `code` 的 `SourceAssemblyError`;执行前每次读取设置过滤停用端点(宿主本轮没有变更推送,插件在每次 run 前重新读设置),被停用的端点按 `endpoint-disabled` 拒绝,不发请求、不花额度。`runModelsList` 把模型清单收敛为模型 id 数组。引擎错误不吞、不重试、不降级,原样抛给调用方:没填 Key 的端点在执行时报 `credential-missing`。
+- **在宿主设置页配置。** 已安装插件列表 → 点插件名进详情页 → 宿主按描述渲染表单。每个内置端点一个「启用」开关与一个 API Key 输入;每个自定义端点一个可选 baseUrl 输入与一个 API Key 输入,baseUrl 留空即不注册自定义端点。API Key 只写不读,是否已配置只有宿主知道。secret 字段的 `sourceCredential` 映射让宿主把内置字段写入对应固定基址的供应端点凭证,把自定义字段写入其 baseUrl 字段当前生效值对应的凭证;保存后引擎按「端点 id + 规范化基址」读到同一份凭证。设置值由宿主落盘,保存后生效。
+- **两条封装供调用方使用。** `runTextGenerate` 校验参数声明、取值范围与能力支持后组装载荷,失败抛带 `code` 的 `SourceAssemblyError`;执行前每次读取设置过滤停用端点(宿主本轮没有变更推送,插件在每次 run 前重新读设置),被停用的端点按 `endpoint-disabled` 拒绝,不发请求、不花额度。`runModelsList` 把模型清单收敛为模型 id 数组。引擎错误不吞、不重试、不降级,原样抛给调用方:没填 Key 的端点执行时报 `credential-missing`;改过 baseUrl 后旧基址的 Key 不会复用,新基址没有凭证时按 `credential-missing` 或 `credential-stale` 要求重新填写。
 - **自定义端点的注册时机。** 自定义端点按激活时的设置值注册;设置页改动后,执行侧的启停与描述选择立即跟随设置,但引擎注册表里的登记要等插件重新激活,缺口清单见 [docs/design/provider-sources.md](docs/design/provider-sources.md) 第六节。
 
 ## 目录结构

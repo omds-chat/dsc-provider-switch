@@ -150,6 +150,11 @@ test('SETTING_DESCRIPTOR: 每个内置端点一个启用开关与一个 API Key 
     assert.ok(keyField !== undefined, '缺 API Key 字段: ' + descriptor.id)
     assert.equal(keyField.type, 'secret')
     assert.equal(keyField.default, undefined, 'secret 字段不得有默认值: ' + descriptor.id)
+    assert.deepEqual(
+      keyField.sourceCredential,
+      { sourceId: descriptor.id, baseUrl: descriptor.endpoints.base },
+      '内置 API Key 应映射到同 id、同基址的 source credential: ' + descriptor.id
+    )
   }
 })
 
@@ -160,6 +165,28 @@ test('SETTING_DESCRIPTOR: 两个自定义 baseUrl 文本字段,默认空串', ()
     assert.ok(field !== undefined, '缺字段: ' + key)
     assert.equal(field.type, 'text')
     assert.equal(field.default, '', 'baseUrl 字段默认空串,留空即不注册')
+  }
+})
+
+test('SETTING_DESCRIPTOR: 自定义端点各有 API Key 字段, 映射到同份描述的 baseUrl 字段', () => {
+  const byKey = new Map(SETTING_DESCRIPTOR.fields.map((field) => [field.key, field]))
+  const cases = [
+    [CUSTOM_OPENAI_SOURCE, CUSTOM_OPENAI_URL_FIELD_KEY],
+    [CUSTOM_ANTHROPIC_SOURCE, CUSTOM_ANTHROPIC_URL_FIELD_KEY],
+  ] as const
+  for (const [descriptor, baseUrlFieldKey] of cases) {
+    const keyField = byKey.get(apiKeyFieldKey(descriptor.id))
+    assert.ok(keyField !== undefined, '缺自定义端点 API Key 字段: ' + descriptor.id)
+    assert.equal(keyField.type, 'secret')
+    assert.equal(keyField.default, undefined, 'secret 字段不得有默认值: ' + descriptor.id)
+    assert.deepEqual(keyField.sourceCredential, {
+      sourceId: descriptor.id,
+      baseUrlFieldKey,
+    })
+    const baseField = byKey.get(baseUrlFieldKey)
+    assert.ok(baseField !== undefined)
+    assert.equal(baseField.type, 'text')
+    assert.equal(baseField.default, '')
   }
 })
 
@@ -174,8 +201,41 @@ test('SETTING_DESCRIPTOR: 字段键全部合法且不重复', () => {
     'anthropic-enabled',
     'anthropic-api-key',
     CUSTOM_OPENAI_URL_FIELD_KEY,
+    apiKeyFieldKey(CUSTOM_OPENAI_SOURCE.id),
     CUSTOM_ANTHROPIC_URL_FIELD_KEY,
+    apiKeyFieldKey(CUSTOM_ANTHROPIC_SOURCE.id),
   ])
+})
+
+test('SETTING_DESCRIPTOR: 10 个字段, 5 个 secret 都有合法映射, 描述不超过 8KB', () => {
+  assert.equal(SETTING_DESCRIPTOR.fields.length, 10)
+  assert.ok(SETTING_DESCRIPTOR.fields.length <= 32)
+  const bytes = new TextEncoder().encode(JSON.stringify(SETTING_DESCRIPTOR)).byteLength
+  assert.ok(bytes <= 8 * 1024, '描述序列化后 ' + String(bytes) + ' 字节')
+  const byKey = new Map(SETTING_DESCRIPTOR.fields.map((field) => [field.key, field]))
+  const allSources = [...BUILTIN_SOURCES, CUSTOM_OPENAI_SOURCE, CUSTOM_ANTHROPIC_SOURCE]
+  const secrets = SETTING_DESCRIPTOR.fields.filter((field) => field.type === 'secret')
+  assert.equal(secrets.length, 5)
+  for (const field of secrets) {
+    assert.equal(field.default, undefined, 'secret 字段不得有默认值: ' + field.key)
+    const mapping = field.sourceCredential
+    assert.ok(mapping !== undefined, 'secret 字段缺 sourceCredential 映射: ' + field.key)
+    if (mapping === undefined) {
+      continue
+    }
+    const source = allSources.find((descriptor) => descriptor.id === mapping.sourceId)
+    assert.ok(source !== undefined, '映射的 sourceId 不是本插件登记的端点: ' + mapping.sourceId)
+    const hasFixed = mapping.baseUrl !== undefined
+    const hasField = mapping.baseUrlFieldKey !== undefined
+    assert.notEqual(hasFixed, hasField, 'baseUrl 与 baseUrlFieldKey 必须二选一: ' + field.key)
+    if (hasField) {
+      const baseField = byKey.get(mapping.baseUrlFieldKey ?? '')
+      assert.ok(baseField !== undefined, 'baseUrlFieldKey 必须指向同份描述的字段: ' + field.key)
+      assert.equal(baseField.type, 'text')
+    } else {
+      assert.equal(mapping.baseUrl, source?.endpoints.base, '固定映射应与端点描述的真实 baseUrl 一致')
+    }
+  }
 })
 
 test('settings.register 被引擎拒绝时只写日志,不拖住端点注册', () => {
