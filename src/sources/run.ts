@@ -4,8 +4,9 @@
  * 组装是纯函数:把与协议无关的请求对照描述的 text:generate 声明逐项校验,
  * 产出引擎载荷;执行把载荷连同解析出的目标端点 id 作为 sourceId 交给
  * context.provider.run,引擎按该端点读凭证、调内核,插件拿不到端点描述里的凭证与请求对象。
- * 执行前按设置过滤停用端点:每次 run 前读一遍 settings.values() 推导启停,
- * 不依赖设置变更回调送达;目标端点被停用时按 endpoint-disabled 拒绝,不发 run、不花额度。
+ * 执行前按设置过滤停用端点并应用首选端点:每次 run 前读一遍 settings.values() 推导启停与偏好,
+ * 不依赖设置变更回调送达;首选端点只在本插件的候选中生效,不可用时回退首个启用候选;
+ * 显式传入 descriptor 时仍以该描述为准,目标端点被停用时按 endpoint-disabled 拒绝,不发 run、不花额度。
  * 密钥的存在性不参与插件侧判定:secret 字段在 values() 里完全不出现,
  * 无 Key 的端点由引擎在执行时抛 credential-missing,本层原样上抛。
  * 引擎错误(PluginCapabilityError、PluginRateLimitError、PluginProviderRunError)原样抛出,
@@ -191,9 +192,11 @@ const isNonEmpty = (value: unknown): value is string => typeof value === 'string
  * - 显式传入的描述照旧作为校验口径:若它是内置端点且被设置停用,
  *   按 endpoint-disabled 拒绝,不悄悄换端点(调用方的显式意图不覆盖停用开关);
  *   显式传自定义端点或第三方描述不查开关,按原样放行。
- * - 未传入时按「启用的内置端点(优先级顺序)+ 自定义端点」取第一个:
+ * - 未传入时先按「启用的内置端点(优先级顺序)+ 自定义端点」得到候选:
  *   自定义端点没有独立开关,注册即视为启用,排在全部内置端点之后。
- * - 全部停用(内置全关且没有可用的自定义端点)按 endpoint-disabled 拒绝。
+ *   首选字段解析出的 preferredId 在候选中时选它;auto、未知值、设置读取失败,
+ *   或首选端点被停用、自定义端点未配置或基址非法而不在候选中时,回退到原候选首项。
+ * - 全部停用(内置全关且没有可用的自定义端点)仍按 endpoint-disabled 拒绝,不受偏好影响。
  *
  * 目标描述决定本插件的校验口径、启停门槛与本次执行的 sourceId:两条封装把
  * 解析出的 target.id 传给 context.provider.run,宿主据此选择已注册端点;
@@ -219,14 +222,17 @@ export const resolveTargetDescriptor = (
   if (first === undefined) {
     throw new SourceAssemblyError('endpoint-disabled', '全部端点已被设置停用,无法执行')
   }
-  return first
+  if (state.preferredId === null) {
+    return first
+  }
+  return candidates.find((descriptor) => descriptor.id === state.preferredId) ?? first
 }
 
 /**
  * 按描述执行一次文本生成。
  *
- * descriptor 缺省按 resolveTargetDescriptor 选:设置全默认时取 deepseek-anthropic;
- * 停用或启用了别的端点时取第一个启用的端点,limits 校验以该端点的描述为准。
+ * descriptor 缺省按 resolveTargetDescriptor 选:首选字段默认 auto 时取候选首项 deepseek-anthropic;
+ * 首选端点可用时取它,偏好被停用或未配置时回退首个启用候选;limits 校验以 target 的描述为准。
  * 解析出的 target.id 作为 options.sourceId 传给 context.provider.run,引擎按该端点执行并读凭证。
  * 引擎错误原样抛出:凭证缺失(credential-missing)、限流、协议错误由调用方按 error.code 处理。
  */
@@ -244,8 +250,9 @@ export const runTextGenerate = async (
  * 按当前选中的端点取一次模型清单。
  *
  * 载荷没有可选参数;结果只保留模型 id,其余字段不进本层。
- * descriptor 缺省按 resolveTargetDescriptor 做一次启停门槛判定:
+ * descriptor 缺省按 resolveTargetDescriptor 做一次启停门槛与首选端点判定:
  * 目标端点全部停用或显式传入的端点已停用时拒绝,不发 run;
+ * 首选端点可用时取它,否则回退首个启用候选;
  * 解析出的 target.id 作为 options.sourceId 传给 context.provider.run,引擎按该端点执行。
  * 引擎错误原样抛出。
  */

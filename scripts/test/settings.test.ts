@@ -11,6 +11,7 @@ import test from 'node:test'
 import {
   activate,
   ANTHROPIC_SOURCE,
+  AUTO_PREFERRED_ENDPOINT,
   BUILTIN_SOURCES,
   CUSTOM_ANTHROPIC_SOURCE,
   CUSTOM_OPENAI_SOURCE,
@@ -19,6 +20,7 @@ import {
   deactivate,
   enabledFieldKey,
   OPENAI_SOURCE,
+  PREFERRED_ENDPOINT_FIELD_KEY,
   readEndpointState,
   resolveTargetDescriptor,
   runModelsList,
@@ -170,6 +172,7 @@ const credentialMissingError = (): Error =>
 /* ---------- 设置标签与字段规则 ---------- */
 
 const EXPECTED_ZH_LABELS: Record<string, string> = {
+  [PREFERRED_ENDPOINT_FIELD_KEY]: '首选供应端点',
   'deepseek-anthropic-enabled': '启用 DeepSeek 官方(Anthropic 形态)',
   'deepseek-anthropic-api-key': 'DeepSeek API Key(Anthropic 形态)',
   'openai-enabled': '启用 OpenAI 官方',
@@ -183,6 +186,7 @@ const EXPECTED_ZH_LABELS: Record<string, string> = {
 }
 
 const EXPECTED_EN_LABELS: Record<string, string> = {
+  [PREFERRED_ENDPOINT_FIELD_KEY]: 'Preferred provider endpoint',
   'deepseek-anthropic-enabled': 'Enable DeepSeek',
   'deepseek-anthropic-api-key': 'DeepSeek API Key (Anthropic format)',
   'openai-enabled': 'Enable OpenAI',
@@ -201,7 +205,7 @@ const labelsOf = (locale: SettingsLocale): Record<string, string | undefined> =>
   ) as Record<string, string | undefined>
 
 /** 按运行时规范 5.9 的字段规则检查一份设置描述;返回问题清单,空数组即全部通过 */
-const checkSettingDescriptor = (descriptor: SettingDescriptor): string[] => {
+const checkSettingDescriptor = (descriptor: ReturnType<typeof createSettingsDescriptor>): string[] => {
   const problems: string[] = []
   const bytes = new TextEncoder().encode(JSON.stringify(descriptor)).byteLength
   if (descriptor.fields.length > 32) problems.push('字段数超过 32')
@@ -229,6 +233,43 @@ const checkSettingDescriptor = (descriptor: SettingDescriptor): string[] => {
       }
       if (field.type === 'text' && typeof field.default !== 'string') {
         problems.push('text 默认值须为字符串: ' + field.key)
+      }
+      if (field.type === 'select' && typeof field.default !== 'string') {
+        problems.push('select 默认值须为字符串: ' + field.key)
+      }
+    }
+    if (field.type !== 'select' && field.options !== undefined) {
+      problems.push('非 select 字段不得带 options: ' + field.key)
+    }
+    if (field.type === 'select') {
+      const options = field.options
+      if (options === undefined || options.length < 2 || options.length > 32) {
+        problems.push('select 须有 2 到 32 个选项: ' + field.key)
+      } else {
+        const optionValues = new Set<string>()
+        for (const option of options) {
+          if (typeof option.value !== 'string' || option.value === '') {
+            problems.push('select 选项 value 须为非空字符串: ' + field.key)
+          } else if (optionValues.has(option.value)) {
+            problems.push('select 选项 value 重复: ' + field.key + '/' + option.value)
+          } else {
+            optionValues.add(option.value)
+          }
+          const optionLabelLength = typeof option.label === 'string' ? [...option.label].length : 0
+          if (optionLabelLength < 1 || optionLabelLength > 40) {
+            problems.push(
+              'select 选项标签须为 1 到 40 字符(' +
+                String(optionLabelLength) +
+                '): ' +
+                field.key +
+                '/' +
+                option.value,
+            )
+          }
+        }
+        if (typeof field.default === 'string' && !optionValues.has(field.default)) {
+          problems.push('select 默认值不在选项中: ' + field.key)
+        }
       }
     }
     if (field.type === 'text' && typeof field.default === 'string' && field.maxLength !== undefined) {
@@ -389,6 +430,7 @@ test('SETTING_DESCRIPTOR: 字段键全部合法且不重复', () => {
   const keys = SETTING_DESCRIPTOR.fields.map((field) => field.key)
   assert.equal(new Set(keys).size, keys.length)
   assert.deepEqual(keys, [
+    PREFERRED_ENDPOINT_FIELD_KEY,
     'deepseek-anthropic-enabled',
     'deepseek-anthropic-api-key',
     'openai-enabled',
@@ -402,8 +444,8 @@ test('SETTING_DESCRIPTOR: 字段键全部合法且不重复', () => {
   ])
 })
 
-test('SETTING_DESCRIPTOR: 10 个字段, 5 个 secret 都有合法映射, 描述不超过 8KB', () => {
-  assert.equal(SETTING_DESCRIPTOR.fields.length, 10)
+test('SETTING_DESCRIPTOR: 11 个字段, 5 个 secret 都有合法映射, 描述不超过 8KB', () => {
+  assert.equal(SETTING_DESCRIPTOR.fields.length, 11)
   assert.ok(SETTING_DESCRIPTOR.fields.length <= 32)
   const bytes = new TextEncoder().encode(JSON.stringify(SETTING_DESCRIPTOR)).byteLength
   assert.ok(bytes <= 8 * 1024, '描述序列化后 ' + String(bytes) + ' 字节')
@@ -437,12 +479,12 @@ test('createSettingsDescriptor: zh-CN 保留原中文标签, SETTING_DESCRIPTOR 
   const zh = createSettingsDescriptor('zh-CN')
   assert.deepEqual(zh, SETTING_DESCRIPTOR)
   assert.deepEqual(labelsOf('zh-CN'), EXPECTED_ZH_LABELS)
-  assert.equal(zh.fields.length, 10)
+  assert.equal(zh.fields.length, 11)
 })
 
-test('createSettingsDescriptor: en-US 为 10 个字段生成英文标签且不含中文', () => {
+test('createSettingsDescriptor: en-US 为 11 个字段生成英文标签且不含中文', () => {
   const en = createSettingsDescriptor('en-US')
-  assert.equal(en.fields.length, 10)
+  assert.equal(en.fields.length, 11)
   assert.deepEqual(labelsOf('en-US'), EXPECTED_EN_LABELS)
   for (const field of en.fields) {
     const label = field.label
@@ -456,8 +498,14 @@ test('createSettingsDescriptor: en-US 为 10 个字段生成英文标签且不�
 test('createSettingsDescriptor: 中英描述的字段结构、默认值与 sourceCredential 完全一致且通过字段规则', () => {
   const zh = createSettingsDescriptor('zh-CN')
   const en = createSettingsDescriptor('en-US')
-  const withoutLabels = (fields: readonly SettingDescriptor['fields'][number][]) =>
-    fields.map((field) => ({ ...field, label: '' }))
+  const withoutLabels = (fields: ReturnType<typeof createSettingsDescriptor>['fields']) =>
+    fields.map((field) => ({
+      ...field,
+      label: '',
+      ...(field.options === undefined
+        ? {}
+        : { options: field.options.map((option) => ({ value: option.value, label: '' })) }),
+    }))
   assert.deepEqual(withoutLabels(en.fields), withoutLabels(zh.fields))
   assert.deepEqual(en.fields.map((field) => field.key), zh.fields.map((field) => field.key))
   assert.deepEqual(checkSettingDescriptor(zh), [])
@@ -731,6 +779,8 @@ test('settings.values() 抛错时按未配置处理:内置全启用,自定义不
   const state = readEndpointState(broken)
   assert.deepEqual(state.enabledBuiltinIds, BUILTIN_SOURCES.map((descriptor) => descriptor.id))
   assert.equal(state.customSources.length, 0)
+  assert.equal(state.preferredId, null, '设置读取失败时偏好按 null 处理')
+  assert.equal(resolveTargetDescriptor(broken).id, 'deepseek-anthropic', '偏好读取失败仍回退原候选首项')
   fake.runResults.push({ kind: 'models', models: [] })
   await runModelsList(broken)
 })
@@ -1044,4 +1094,318 @@ test('设置变更回调: 设置读取失败只写日志并保留现有声明, �
   failReads = false
   fake.emitChange({ kind: 'reset' })
   assert.deepEqual(fake.unregistered, [CUSTOM_OPENAI_SOURCE.id])
+})
+
+/* ---------- 6. 首选供应端点 ---------- */
+
+const preferredOptionsOf = (locale: SettingsLocale) => {
+  const field = createSettingsDescriptor(locale).fields.find(
+    (candidate) => candidate.key === PREFERRED_ENDPOINT_FIELD_KEY,
+  )
+  assert.ok(field !== undefined, '缺首选端点字段: ' + locale)
+  assert.equal(field.type, 'select')
+  assert.ok(field.options !== undefined, 'select 缺 options: ' + locale)
+  return field.options
+}
+
+test('SETTING_DESCRIPTOR: preferred-endpoint 是默认 auto 的 select, 选项覆盖 auto 与全部端点 id', () => {
+  const field = SETTING_DESCRIPTOR.fields.find(
+    (candidate) => candidate.key === PREFERRED_ENDPOINT_FIELD_KEY,
+  )
+  assert.ok(field !== undefined)
+  assert.equal(field.type, 'select')
+  assert.equal(field.label, '首选供应端点')
+  assert.equal(field.default, AUTO_PREFERRED_ENDPOINT)
+  assert.equal(field.default, 'auto')
+  assert.equal(field.sourceCredential, undefined)
+  assert.ok(field.options !== undefined)
+  assert.equal(field.default, field.options[0]?.value, '默认值应为第一项 auto')
+  assert.deepEqual(
+    field.options.map((option) => option.value),
+    [
+      AUTO_PREFERRED_ENDPOINT,
+      ...BUILTIN_SOURCES.map((descriptor) => descriptor.id),
+      CUSTOM_OPENAI_SOURCE.id,
+      CUSTOM_ANTHROPIC_SOURCE.id,
+    ],
+  )
+  assert.deepEqual(
+    SETTING_DESCRIPTOR.fields.reduce<Record<string, number>>((counts, candidate) => {
+      counts[candidate.type] = (counts[candidate.type] ?? 0) + 1
+      return counts
+    }, {}),
+    { select: 1, switch: 3, text: 2, secret: 5 },
+  )
+})
+
+test('createSettingsDescriptor: preferred-endpoint 选项值一致, 中英标签成对且每项 1 到 40 字符', () => {
+  const zh = preferredOptionsOf('zh-CN')
+  const en = preferredOptionsOf('en-US')
+  assert.deepEqual(
+    zh.map((option) => option.value),
+    en.map((option) => option.value),
+    '中英选项值与顺序应完全一致',
+  )
+  assert.deepEqual(zh, [
+    { value: AUTO_PREFERRED_ENDPOINT, label: '自动(按内置优先级)' },
+    { value: DEEPSEEK_ANTHROPIC_SOURCE.id, label: 'DeepSeek(Anthropic 形态)' },
+    { value: OPENAI_SOURCE.id, label: 'OpenAI' },
+    { value: ANTHROPIC_SOURCE.id, label: 'Anthropic' },
+    { value: CUSTOM_OPENAI_SOURCE.id, label: '自定义 OpenAI 兼容' },
+    { value: CUSTOM_ANTHROPIC_SOURCE.id, label: '自定义 Anthropic 兼容' },
+  ])
+  assert.deepEqual(en, [
+    { value: AUTO_PREFERRED_ENDPOINT, label: 'Auto (built-in priority)' },
+    { value: DEEPSEEK_ANTHROPIC_SOURCE.id, label: 'DeepSeek (Anthropic format)' },
+    { value: OPENAI_SOURCE.id, label: 'OpenAI' },
+    { value: ANTHROPIC_SOURCE.id, label: 'Anthropic' },
+    { value: CUSTOM_OPENAI_SOURCE.id, label: 'Custom OpenAI-compatible' },
+    { value: CUSTOM_ANTHROPIC_SOURCE.id, label: 'Custom Anthropic-compatible' },
+  ])
+  assert.equal(new Set(zh.map((option) => option.value)).size, zh.length, '选项值不得重复')
+  for (const [locale, options] of [['zh-CN', zh], ['en-US', en]] as const) {
+    for (const option of options) {
+      const length = [...option.label].length
+      assert.ok(length >= 1 && length <= 40, locale + ' 选项标签长度 ' + String(length) + ': ' + option.value)
+      if (locale === 'en-US') {
+        assert.match(option.label, /^[\x20-\x7E]+$/, '英文选项标签应可直接显示: ' + option.value)
+        assert.ok(!/[\u3400-\u9fff]/.test(option.label), '英文选项标签不得含中文: ' + option.value)
+      }
+    }
+  }
+})
+
+test('checkSettingDescriptor: select 的重复值、超长标签与不在选项中的默认值可被发现', () => {
+  const problems = checkSettingDescriptor({
+    fields: [
+      {
+        key: PREFERRED_ENDPOINT_FIELD_KEY,
+        type: 'select',
+        label: '首选供应端点',
+        default: 'missing',
+        options: [
+          { value: 'same', label: 'ok' },
+          { value: 'same', label: 'x'.repeat(41) },
+        ],
+      },
+    ],
+  })
+  assert.ok(problems.some((problem) => problem.includes('value 重复')))
+  assert.ok(problems.some((problem) => problem.includes('1 到 40')))
+  assert.ok(problems.some((problem) => problem.includes('默认值不在选项中')))
+})
+
+test('readEndpointState: preferred-endpoint 指向已知内置或自定义 id 时解析为 preferredId', () => {
+  reset()
+  const fake = createFakeContext()
+  const ids = [
+    DEEPSEEK_ANTHROPIC_SOURCE.id,
+    OPENAI_SOURCE.id,
+    ANTHROPIC_SOURCE.id,
+    CUSTOM_OPENAI_SOURCE.id,
+    CUSTOM_ANTHROPIC_SOURCE.id,
+  ]
+  for (const id of ids) {
+    fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = id
+    assert.equal(readEndpointState(fake.context).preferredId, id)
+  }
+  fake.settingValues[enabledFieldKey(OPENAI_SOURCE.id)] = false
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = OPENAI_SOURCE.id
+  assert.equal(
+    readEndpointState(fake.context).preferredId,
+    OPENAI_SOURCE.id,
+    '已知 id 的合法性不由启停改写;可用性由目标解析判断',
+  )
+})
+
+test('readEndpointState: auto、缺省、未知值与非字符串偏好回退 null', () => {
+  reset()
+  const fake = createFakeContext()
+  const invalid: (string | number | boolean | undefined)[] = [
+    undefined,
+    AUTO_PREFERRED_ENDPOINT,
+    '',
+    'unknown-endpoint',
+    ' openai ',
+    42,
+    true,
+    false,
+  ]
+  for (const value of invalid) {
+    if (value === undefined) {
+      delete fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY]
+    } else {
+      fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = value
+    }
+    assert.equal(
+      readEndpointState(fake.context).preferredId,
+      null,
+      '偏好 ' + String(value) + ' 应按 null 处理',
+    )
+  }
+})
+
+test('resolveTargetDescriptor: 首选 auto 时按原内置优先级取首个启用端点', () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = AUTO_PREFERRED_ENDPOINT
+  assert.equal(resolveTargetDescriptor(fake.context).id, DEEPSEEK_ANTHROPIC_SOURCE.id)
+  fake.settingValues[enabledFieldKey(DEEPSEEK_ANTHROPIC_SOURCE.id)] = false
+  assert.equal(resolveTargetDescriptor(fake.context).id, OPENAI_SOURCE.id)
+})
+
+test('resolveTargetDescriptor: 偏好 openai 或 anthropic 且启用时优先于原候选顺序', () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = OPENAI_SOURCE.id
+  assert.equal(resolveTargetDescriptor(fake.context).id, OPENAI_SOURCE.id)
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = ANTHROPIC_SOURCE.id
+  assert.equal(resolveTargetDescriptor(fake.context).id, ANTHROPIC_SOURCE.id)
+})
+
+test('resolveTargetDescriptor: 偏好 custom-openai 且设置合法 baseUrl 时选中该自定义端点', () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_OPENAI_SOURCE.id
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = '  https://gw.example.com/v1/  '
+  const openaiCompatible = resolveTargetDescriptor(fake.context)
+  assert.equal(openaiCompatible.id, CUSTOM_OPENAI_SOURCE.id)
+  assert.equal(openaiCompatible.endpoints.base, 'https://gw.example.com/v1')
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_ANTHROPIC_SOURCE.id
+  fake.settingValues[CUSTOM_ANTHROPIC_URL_FIELD_KEY] = 'https://relay.example.com'
+  const anthropicCompatible = resolveTargetDescriptor(fake.context)
+  assert.equal(anthropicCompatible.id, CUSTOM_ANTHROPIC_SOURCE.id)
+  assert.equal(anthropicCompatible.endpoints.base, 'https://relay.example.com')
+})
+
+test('resolveTargetDescriptor: 偏好端点被停用时回退到首个启用候选', () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = OPENAI_SOURCE.id
+  fake.settingValues[enabledFieldKey(OPENAI_SOURCE.id)] = false
+  assert.equal(resolveTargetDescriptor(fake.context).id, DEEPSEEK_ANTHROPIC_SOURCE.id)
+  const second = createFakeContext()
+  second.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = DEEPSEEK_ANTHROPIC_SOURCE.id
+  second.settingValues[enabledFieldKey(DEEPSEEK_ANTHROPIC_SOURCE.id)] = false
+  assert.equal(resolveTargetDescriptor(second.context).id, OPENAI_SOURCE.id)
+})
+
+test('resolveTargetDescriptor: 偏好自定义端点无有效 baseUrl 或偏好未知时回退首个启用端点', () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_OPENAI_SOURCE.id
+  assert.equal(readEndpointState(fake.context).preferredId, CUSTOM_OPENAI_SOURCE.id)
+  assert.equal(resolveTargetDescriptor(fake.context).id, DEEPSEEK_ANTHROPIC_SOURCE.id)
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'ftp://gw.example.com'
+  assert.equal(readEndpointState(fake.context).customSources.length, 0)
+  assert.equal(resolveTargetDescriptor(fake.context).id, DEEPSEEK_ANTHROPIC_SOURCE.id)
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = 'not-an-endpoint'
+  assert.equal(readEndpointState(fake.context).preferredId, null)
+  assert.equal(resolveTargetDescriptor(fake.context).id, DEEPSEEK_ANTHROPIC_SOURCE.id)
+})
+
+test('resolveTargetDescriptor: 全部停用时即使设置了偏好仍按 endpoint-disabled 拒绝', () => {
+  reset()
+  const fake = createFakeContext()
+  for (const descriptor of BUILTIN_SOURCES) {
+    fake.settingValues[enabledFieldKey(descriptor.id)] = false
+  }
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = OPENAI_SOURCE.id
+  assert.throws(
+    () => resolveTargetDescriptor(fake.context),
+    (error: unknown) => (error as { code?: string }).code === 'endpoint-disabled',
+  )
+})
+
+test('resolveTargetDescriptor: 显式 descriptor 优先于首选设置, 原停用与自定义规则不变', () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = ANTHROPIC_SOURCE.id
+  assert.equal(resolveTargetDescriptor(fake.context, OPENAI_SOURCE).id, OPENAI_SOURCE.id)
+  fake.settingValues[enabledFieldKey(OPENAI_SOURCE.id)] = false
+  assert.throws(
+    () => resolveTargetDescriptor(fake.context, OPENAI_SOURCE),
+    (error: unknown) => (error as { code?: string }).code === 'endpoint-disabled',
+  )
+  const custom = withCustomBaseUrl(CUSTOM_ANTHROPIC_SOURCE, 'https://relay.example.com')
+  assert.equal(resolveTargetDescriptor(fake.context, custom).id, CUSTOM_ANTHROPIC_SOURCE.id)
+})
+
+test('runTextGenerate: 首选 anthropic 时 sourceId 与参数校验口径跟随首选端点', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = ANTHROPIC_SOURCE.id
+  await runTextGenerate(fake.context, { model: 'claude', messages: [], maxTokens: 1024 })
+  assert.equal(fake.runs.length, 1)
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: ANTHROPIC_SOURCE.id })
+  await assert.rejects(
+    runTextGenerate(fake.context, { model: 'claude', messages: [] }),
+    (error: unknown) => (error as { code?: string }).code === 'param-required-missing',
+  )
+  assert.equal(fake.runs.length, 1, '校验失败不发起 run')
+})
+
+test('runTextGenerate: 首选 custom-openai 且配置 baseUrl 时 sourceId 取 custom-openai', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_OPENAI_SOURCE.id
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://gw.example.com/v1'
+  await runTextGenerate(fake.context, { model: 'gpt-test', messages: [] })
+  assert.equal(fake.runs.length, 1)
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: CUSTOM_OPENAI_SOURCE.id })
+})
+
+test('runTextGenerate: 首选端点被停用时 sourceId 回退首个启用端点', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = OPENAI_SOURCE.id
+  fake.settingValues[enabledFieldKey(OPENAI_SOURCE.id)] = false
+  await runTextGenerate(fake.context, { model: 'deepseek-chat', messages: [] })
+  assert.equal(fake.runs.length, 1)
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: DEEPSEEK_ANTHROPIC_SOURCE.id })
+})
+
+test('runTextGenerate: 首选字段在两次 run 间变化时当次重读并跟随新偏好', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = OPENAI_SOURCE.id
+  await runTextGenerate(fake.context, { model: 'gpt-test', messages: [] })
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: OPENAI_SOURCE.id })
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = ANTHROPIC_SOURCE.id
+  await runTextGenerate(fake.context, { model: 'claude', messages: [], maxTokens: 1024 })
+  assert.deepEqual(fake.runs[1]?.options, { sourceId: ANTHROPIC_SOURCE.id })
+})
+
+test('runModelsList: 首选 openai 且启用时 sourceId 取 openai', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = OPENAI_SOURCE.id
+  fake.runResults.push({ kind: 'models', models: [{ id: 'm-openai' }] })
+  const ids = await runModelsList(fake.context)
+  assert.deepEqual([...ids], ['m-openai'])
+  assert.equal(fake.runs.length, 1)
+  assert.equal(fake.runs[0]?.capability, 'models.list')
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: OPENAI_SOURCE.id })
+})
+
+test('runModelsList: 首选 custom-openai 且配置 baseUrl 时 sourceId 取 custom-openai', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_OPENAI_SOURCE.id
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://gw.example.com/v1'
+  fake.runResults.push({ kind: 'models', models: [{ id: 'm-custom' }] })
+  const ids = await runModelsList(fake.context)
+  assert.deepEqual([...ids], ['m-custom'])
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: CUSTOM_OPENAI_SOURCE.id })
+})
+
+test('runModelsList: 首选端点被停用时 sourceId 回退首个启用端点', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = OPENAI_SOURCE.id
+  fake.settingValues[enabledFieldKey(OPENAI_SOURCE.id)] = false
+  fake.runResults.push({ kind: 'models', models: [{ id: 'm-fallback' }] })
+  const ids = await runModelsList(fake.context)
+  assert.deepEqual([...ids], ['m-fallback'])
+  assert.deepEqual(fake.runs[0]?.options, { sourceId: DEEPSEEK_ANTHROPIC_SOURCE.id })
 })

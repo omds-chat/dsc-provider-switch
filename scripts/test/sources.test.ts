@@ -15,9 +15,12 @@ import {
   ANTHROPIC_SOURCE,
   assembleTextGeneratePayload,
   BUILTIN_SOURCES,
+  CUSTOM_OPENAI_SOURCE,
+  CUSTOM_OPENAI_URL_FIELD_KEY,
   DEEPSEEK_ANTHROPIC_SOURCE,
   deactivate,
   OPENAI_SOURCE,
+  PREFERRED_ENDPOINT_FIELD_KEY,
   registerBuiltinSources,
   runModelsList,
   runTextGenerate,
@@ -447,4 +450,47 @@ test('runModelsList: 结果形态不符时拒绝', async () => {
   const { context, runResults } = createFakeContext()
   runResults.push({ kind: 'stream', events: (async function* () {})() })
   await assert.rejects(runModelsList(context))
+})
+
+test('runTextGenerate: 首选 openai 且启用时 sourceId 取 openai', async () => {
+  reset()
+  const { context, runs, settingValues } = createFakeContext()
+  settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = OPENAI_SOURCE.id
+  await runTextGenerate(context, { model: 'gpt-test', messages: [] })
+  assert.equal(runs.length, 1)
+  assert.equal(runs[0]?.capability, 'text.generate')
+  assert.deepEqual(runs[0]?.options, { sourceId: OPENAI_SOURCE.id })
+})
+
+test('runTextGenerate: 首选被停用时 sourceId 回退首个启用端点', async () => {
+  reset()
+  const { context, runs, settingValues } = createFakeContext()
+  settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = OPENAI_SOURCE.id
+  settingValues[OPENAI_SOURCE.id + '-enabled'] = false
+  await runTextGenerate(context, { model: 'deepseek-chat', messages: [] })
+  assert.equal(runs.length, 1)
+  assert.deepEqual(runs[0]?.options, { sourceId: DEEPSEEK_ANTHROPIC_SOURCE.id })
+})
+
+test('runTextGenerate: 显式 descriptor 不受首选字段影响', async () => {
+  reset()
+  const { context, runs, settingValues } = createFakeContext()
+  settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = ANTHROPIC_SOURCE.id
+  await runTextGenerate(context, { model: 'gpt-test', messages: [] }, OPENAI_SOURCE)
+  assert.equal(runs.length, 1)
+  assert.deepEqual(runs[0]?.options, { sourceId: OPENAI_SOURCE.id })
+})
+
+test('runModelsList: 首选 custom-openai 且配置 baseUrl 时 sourceId 取 custom-openai', async () => {
+  reset()
+  const { context, runs, runResults, settingValues } = createFakeContext()
+  settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_OPENAI_SOURCE.id
+  settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://gw.example.com/v1'
+  runResults.push({ kind: 'models', models: [{ id: 'm-custom' }] })
+  const ids = await runModelsList(context)
+  assert.deepEqual([...ids], ['m-custom'])
+  assert.equal(runs.length, 1)
+  assert.equal(runs[0]?.capability, 'models.list')
+  assert.deepEqual(runs[0]?.payload, {})
+  assert.deepEqual(runs[0]?.options, { sourceId: CUSTOM_OPENAI_SOURCE.id })
 })

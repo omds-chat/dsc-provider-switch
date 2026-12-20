@@ -9,6 +9,8 @@
  * 宿主提供 settings.onChange:激活时订阅设置变更,回调里重读自定义端点并同步声明;
  * 两条封装仍在每次 run 前重新读一遍 values() 做启停过滤,不依赖回调送达,也不缓存启停状态。
  * 清单同时申请 settings:locale:激活时读取宿主当前语言,从同一份中英标签表生成字段描述。
+ * 首选端点字段只交宿主渲染的 select 描述;每次 run 前由 readEndpointState 读取,
+ * 不缓存选择,也不参与自定义端点声明的刷新。
  */
 
 import {
@@ -43,18 +45,53 @@ export const CUSTOM_OPENAI_URL_FIELD_KEY = 'custom-openai-base-url'
 /** 自定义 Anthropic 兼容端点的 baseUrl 字段键;留空即不注册该端点 */
 export const CUSTOM_ANTHROPIC_URL_FIELD_KEY = 'custom-anthropic-base-url'
 
+/** 首选供应端点字段键;select 值 auto 表示按原候选顺序取首个 */
+export const PREFERRED_ENDPOINT_FIELD_KEY = 'preferred-endpoint'
+
+/** 首选供应端点的自动取值:按启用的内置端点(内置优先级)加自定义端点的首个 */
+export const AUTO_PREFERRED_ENDPOINT = 'auto'
+
 /** 单个设置字段的双语标签 */
 interface SettingLabelPair {
   readonly 'zh-CN': string
   readonly 'en-US': string
 }
 
+/** select 字段的选项文案模板;value 为端点 id 或 auto,labels 两种语言成对维护 */
+interface SettingSelectOptionTemplate {
+  readonly value: string
+  readonly labels: SettingLabelPair
+}
+
+/** 设置描述里 select 字段的选项,label 已按当前语言定型 */
+export interface SettingSelectOption {
+  readonly value: string
+  readonly label: string
+}
+
 /**
- * 10 个设置字段的中英标签表;键与字段 key 一一对应,两种语言成对维护。
+ * 本插件生成的设置字段描述。
+ * 宿主契约的 select 必须有 options;本地精简类型暂未收录,在这里补齐实际形状。
+ */
+export interface ProviderSettingFieldDescriptor extends SettingFieldDescriptor {
+  readonly options?: readonly SettingSelectOption[]
+}
+
+/** 本插件生成的设置表面描述;仍是 fields 数组,可直接交给 settings.register */
+export interface ProviderSettingsDescriptor extends SettingDescriptor {
+  readonly fields: readonly ProviderSettingFieldDescriptor[]
+}
+
+/**
+ * 11 个设置字段的中英标签表;键与字段 key 一一对应,两种语言成对维护。
  * label 限 1 到 40 字符,英文标签也按此上限取简短写法;
  * 自定义 baseUrl 留空即不注册的说明见字段默认值与 docs/design/provider-sources.md。
  */
 const SETTING_LABELS: Readonly<Record<string, SettingLabelPair>> = {
+  [PREFERRED_ENDPOINT_FIELD_KEY]: {
+    'zh-CN': '首选供应端点',
+    'en-US': 'Preferred provider endpoint',
+  },
   [enabledFieldKey(DEEPSEEK_ANTHROPIC_SOURCE.id)]: {
     'zh-CN': '启用 DeepSeek 官方(Anthropic 形态)',
     'en-US': 'Enable DeepSeek',
@@ -97,6 +134,37 @@ const SETTING_LABELS: Readonly<Record<string, SettingLabelPair>> = {
   },
 }
 
+/**
+ * 首选端点 select 的选项:auto 加三份内置描述与两个自定义模板的 id。
+ * 值必须与对应 SourceDescriptor.id 一致;选项标签与字段标签共用 1 到 40 字符上限。
+ */
+const PREFERRED_ENDPOINT_OPTIONS: readonly SettingSelectOptionTemplate[] = [
+  {
+    value: AUTO_PREFERRED_ENDPOINT,
+    labels: { 'zh-CN': '自动(按内置优先级)', 'en-US': 'Auto (built-in priority)' },
+  },
+  {
+    value: DEEPSEEK_ANTHROPIC_SOURCE.id,
+    labels: { 'zh-CN': 'DeepSeek(Anthropic 形态)', 'en-US': 'DeepSeek (Anthropic format)' },
+  },
+  {
+    value: OPENAI_SOURCE.id,
+    labels: { 'zh-CN': 'OpenAI', 'en-US': 'OpenAI' },
+  },
+  {
+    value: ANTHROPIC_SOURCE.id,
+    labels: { 'zh-CN': 'Anthropic', 'en-US': 'Anthropic' },
+  },
+  {
+    value: CUSTOM_OPENAI_SOURCE.id,
+    labels: { 'zh-CN': '自定义 OpenAI 兼容', 'en-US': 'Custom OpenAI-compatible' },
+  },
+  {
+    value: CUSTOM_ANTHROPIC_SOURCE.id,
+    labels: { 'zh-CN': '自定义 Anthropic 兼容', 'en-US': 'Custom Anthropic-compatible' },
+  },
+]
+
 const labelOf = (key: string, locale: SettingsLocale): string => {
   const labels = SETTING_LABELS[key]
   if (labels === undefined) {
@@ -104,6 +172,17 @@ const labelOf = (key: string, locale: SettingsLocale): string => {
   }
   return labels[locale]
 }
+
+const selectField = (locale: SettingsLocale): ProviderSettingFieldDescriptor => ({
+  key: PREFERRED_ENDPOINT_FIELD_KEY,
+  type: 'select',
+  label: labelOf(PREFERRED_ENDPOINT_FIELD_KEY, locale),
+  default: AUTO_PREFERRED_ENDPOINT,
+  options: PREFERRED_ENDPOINT_OPTIONS.map((option) => ({
+    value: option.value,
+    label: option.labels[locale],
+  })),
+})
 
 const switchField = (descriptor: SourceDescriptor, locale: SettingsLocale): SettingFieldDescriptor => ({
   key: enabledFieldKey(descriptor.id),
@@ -137,11 +216,14 @@ const textBaseUrlField = (key: string, locale: SettingsLocale): SettingFieldDesc
  * 引擎只在执行时读);两个自定义端点各一个可选 baseUrl 文本输入与一个 API Key 输入,
  * baseUrl 留空即不注册。secret 字段的 sourceCredential 映射让宿主把值写入
  * 供应端点凭证库:内置端点绑定各自固定基址,自定义端点绑定同份描述里的 baseUrl 字段。
+ * 首个字段是首选端点 select:默认 auto 沿用内置优先级与自定义端点尾序,
+ * 选中某个已知端点 id 时由执行侧在本插件候选内优先选用。
  * 标签来自上面的同一份双语表;字段键、类型、默认值与映射不随语言变化。
- * 10 个字段,远离引擎的 32 字段与 8 KB 上限。
+ * 11 个字段,远离引擎的 32 字段与 8 KB 上限。
  */
-export const createSettingsDescriptor = (locale: SettingsLocale): SettingDescriptor => ({
+export const createSettingsDescriptor = (locale: SettingsLocale): ProviderSettingsDescriptor => ({
   fields: [
+    selectField(locale),
     switchField(DEEPSEEK_ANTHROPIC_SOURCE, locale),
     secretField(
       DEEPSEEK_ANTHROPIC_SOURCE.id,
@@ -195,7 +277,7 @@ export const createSettingsDescriptor = (locale: SettingsLocale): SettingDescrip
  * 激活不直接使用它:registerSettingsSurface 按传入 locale 调用 createSettingsDescriptor,
  * 两边共用同一份标签表与字段构造,不会各自漂移。
  */
-export const SETTING_DESCRIPTOR: SettingDescriptor = createSettingsDescriptor('zh-CN')
+export const SETTING_DESCRIPTOR: ProviderSettingsDescriptor = createSettingsDescriptor('zh-CN')
 
 /**
  * 按传入 locale 生成并登记设置表面描述;locale 缺省按 zh-CN。
@@ -230,6 +312,11 @@ export interface EndpointRuntimeState {
   readonly enabledBuiltinIds: readonly string[]
   /** 由设置里的 baseUrl 实例化并通过结构校验的自定义端点描述 */
   readonly customSources: readonly SourceDescriptor[]
+  /**
+   * 首选字段选中的已知端点 id(内置或自定义模板);auto、未知值、非字符串与读取失败为 null。
+   * 这里只判断取值是否指向已知 id;是否启用或已实例化由 resolveTargetDescriptor 对照候选判断。
+   */
+  readonly preferredId: string | null
   /** 设置值是否读取成功;为 false 时 customSources 为空只是读取失败,不代表配置被清空 */
   readonly settingsRead: boolean
 }
@@ -249,12 +336,20 @@ const CUSTOM_SOURCE_FIELDS: readonly (readonly [string, SourceDescriptor])[] = [
   [CUSTOM_ANTHROPIC_URL_FIELD_KEY, CUSTOM_ANTHROPIC_SOURCE],
 ]
 
+/** 首选字段可引用的已知端点 id:三份内置描述与两个自定义模板,不含 auto */
+const PREFERRED_ENDPOINT_IDS: ReadonlySet<string> = new Set([
+  ...BUILTIN_SOURCES.map((descriptor) => descriptor.id),
+  ...CUSTOM_SOURCE_FIELDS.map(([, descriptor]) => descriptor.id),
+])
+
 /**
  * 读一次设置,推导启停与自定义端点。
  * 开关字段取值 !== false 即启用(缺省、类型异常都按默认启用);
  * 自定义 baseUrl 去空白后为空即跳过;实例化后的描述过一遍结构校验,
  * 校验不过(非法基址等)不注册,不写日志——每次 run 都会读一遍,
  * 静默跳过避免刷日志,表单校验由宿主按 maxLength 承担。
+ * 首选字段只接受已知端点 id;auto、未知值与非字符串都记为 null,
+ * 由解析目标时回退到原候选顺序,不让坏值阻断执行。
  */
 export const readEndpointState = (context: PluginContext): EndpointRuntimeState => {
   let values: Record<string, SettingValue> = {}
@@ -265,6 +360,11 @@ export const readEndpointState = (context: PluginContext): EndpointRuntimeState 
     settingsRead = false
     values = {}
   }
+  const rawPreferred = values[PREFERRED_ENDPOINT_FIELD_KEY]
+  const preferredId =
+    typeof rawPreferred === 'string' && PREFERRED_ENDPOINT_IDS.has(rawPreferred)
+      ? rawPreferred
+      : null
   const enabledBuiltinIds = BUILTIN_SOURCES.filter(
     (descriptor) => values[enabledFieldKey(descriptor.id)] !== false,
   ).map((descriptor) => descriptor.id)
@@ -284,7 +384,7 @@ export const readEndpointState = (context: PluginContext): EndpointRuntimeState 
     }
     customSources.push(source)
   }
-  return { enabledBuiltinIds, customSources, settingsRead }
+  return { enabledBuiltinIds, customSources, preferredId, settingsRead }
 }
 
 /**

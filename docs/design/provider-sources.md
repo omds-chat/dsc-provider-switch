@@ -1,6 +1,6 @@
 # 供应端点注册与调用封装设计
 
-> 状态:内置端点、注册、运行时校验、两条封装与设置表面(settings:surface)已落地;设置 secret 经 `sourceCredential` 映射写入供应端点凭证库(内置固定基址、自定义按 baseUrl 字段);宿主执行层已按 `format` 分派 `anthropic-messages` 与 `openai-chat`,两种格式的 `text.generate` 与 `models.list` 均已接通,`openai-chat` 的当前限制见 2.3 与第六节;两条封装已把解析出的目标端点 id 作为 `options.sourceId` 传给宿主(未指定时宿主仍取该能力的第一个端点);宿主设置变更订阅(settings.onChange)已接通,自定义端点声明随设置变更重新登记或注销;设置字段标签已按宿主语言(settings:locale)选词。界面级默认端点选择与按插件限定的可选集合仍是缺口,见第六节缺口清单。
+> 状态:内置端点、注册、运行时校验、两条封装与设置表面(settings:surface)已落地;设置 secret 经 `sourceCredential` 映射写入供应端点凭证库(内置固定基址、自定义按 baseUrl 字段);宿主执行层已按 `format` 分派 `anthropic-messages` 与 `openai-chat`,两种格式的 `text.generate` 与 `models.list` 均已接通,`openai-chat` 的当前限制见 2.3 与第六节;两条封装已把解析出的目标端点 id 作为 `options.sourceId` 传给宿主(未指定时宿主仍取该能力的第一个端点);宿主设置变更订阅(settings.onChange)已接通,自定义端点声明随设置变更重新登记或注销;设置字段标签已按宿主语言(settings:locale)选词。插件级首选端点设置已接通:设置描述含 `preferred-endpoint` select(默认 `auto`),每次 run 前在启用的内置端点与已实例化自定义端点候选中应用偏好,不可用时回退首个候选,显式描述仍优先。宿主级全局默认端点选择与按调用方限定的可选集合仍是缺口,见第六节缺口清单。
 > 本文记录机制与取舍理由;描述文件的结构口径见 [../spec.md](../spec.md),规范与 Schema 见 [../../specs/README.md](../../specs/README.md);三者冲突时以实现为准并当轮对齐。
 
 ## 一、定位与边界
@@ -10,7 +10,7 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 | 做 | 不做 |
 |:---:|:---:|
 | 内置三份端点描述并在激活时注册 | 不改写宿主的任何一次会话请求:不申请 `chat:request`,不声明挂载点 |
-| 提供文本生成与模型列表两条执行封装,执行前按设置过滤停用端点,并把解析出的目标端点 id 作为 `options.sourceId` 传给 `context.provider.run` | 不自行执行请求:执行端点与凭证读取都在宿主,未指定 `sourceId` 时宿主仍取该能力的第一个端点 |
+| 提供文本生成与模型列表两条执行封装,执行前应用首选端点并过滤停用端点,并把解析出的目标端点 id 作为 `options.sourceId` 传给 `context.provider.run` | 不自行执行请求:执行端点与凭证读取都在宿主,未指定 `sourceId` 时宿主仍取该能力的第一个端点 |
 | 经 `settings:locale` 读取宿主语言并经 `settings:surface` 登记设置表面 | 不读、不存、不传任何密钥:凭证由用户在宿主设置页填写,引擎在执行时读取,插件连「是否已配置」都看不到 |
 | 注册前对内置描述做一次运行时校验 | 不自行造 DOM:字段描述与按宿主语言选词的标签交宿主渲染,插件不碰控件、样式与宿主 i18n 字典 |
 | 记录方言与引擎协议格式之间的映射 | 不做通用联网:只能打到注册表里的端点,不走 `net:fetch` |
@@ -96,27 +96,40 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 
 统一的两条边界:
 
-- **descriptor 缺省用 deepseek-anthropic,并显式传给引擎。** `resolveTargetDescriptor` 未收到描述时按「启用的内置端点(内置优先级顺序)+ 自定义端点」取第一个,默认是 deepseek-anthropic;显式传入描述时校验口径与 `sourceId` 都取该描述。两条封装把 `target.id` 作为 `context.provider.run` 的 `options.sourceId` 传入,因此其他插件抢先声明端点不会改变本插件的执行目标;宿主未收到 `sourceId` 时仍取该能力在注册表里的第一个端点。
+- **未显式传描述时应用首选设置,并显式传引擎。** `resolveTargetDescriptor` 未收到描述时先构造候选「启用的内置端点(内置优先级顺序)+ 已实例化自定义端点」;首选字段解析出的 `preferredId` 在候选中时优先选它(内置须启用,自定义须 baseUrl 合法且已实例化)。`preferred-endpoint` 为 `auto`、未知值或非字符串时 `preferredId` 为 null;设置读取失败时 `preferredId` 也为 null,内置按默认全启用、自定义不推导;偏好端点被停用、自定义端点未配置或 baseUrl 非法时同样不在候选中。以上情况都回退到原候选首项,不报错;全默认时首项是 deepseek-anthropic。显式传入描述时校验口径与 `sourceId` 都取该描述,不受首选字段影响:内置被停用仍按 `endpoint-disabled` 拒绝,显式自定义或第三方描述不查开关。两条封装把 `target.id` 作为 `context.provider.run` 的 `options.sourceId` 传入,因此其他插件抢先声明端点不会改变本插件的执行目标;宿主未收到 `sourceId` 时仍取该能力在注册表里的第一个端点。
 - **引擎错误不吞、不重试、不降级。** `PluginCapabilityError`(未申请能力)、`PluginRateLimitError`(10 次/10 秒)、`PluginProviderRunError`(凭证缺失、能力未接通、协议错误等七类码)原样抛给调用方,由宿主侧的界面或调用方决定提示与降级。
 
 系统提示词的落位(`prompt:system` 的两种 mode)不由封装分支:载荷只有一份与协议无关的 `system` 字符串,顶层字段还是 messages 里的一条消息由内核按 format 组装,描述里的 `prompt:system` 声明用于校验与文档,不参与分支。
 
-### 设置表面与启停过滤
+### 设置表面、首选端点与启停过滤
 
-宿主的插件设置表面(`settings:surface`,实现在引擎 `pluginSettings.ts`)与宿主语言读取(`settings:locale`)已落地,本插件按它接通端点配置与标签本地化:
+宿主的插件设置表面(`settings:surface`,实现在引擎 `pluginSettings.ts`)与宿主语言读取(`settings:locale`)已落地,本插件按它接通端点配置、首选端点与标签本地化:
 
 | 环节 | 落点 | 说明 |
 |:---:|:---:|:---|
-| 字段描述 | `src/sources/settings.ts` 的 `createSettingsDescriptor(locale)` | 10 个字段:每个内置端点一个 `switch`(默认启用)与一个 `secret`(API Key,无默认值,`sourceCredential` 绑定该端点 id 与固定 baseUrl),加两个可选 `text`(自定义 OpenAI/Anthropic 兼容端点 baseUrl,默认空串,留空即不注册)及各自一个 `secret`(自定义端点 API Key,无默认值,`sourceCredential` 绑定自定义端点 id 与对应 baseUrl 字段键)。标签来自同一份 zh-CN/en-US 双语表,按激活时的宿主语言选一侧;label 由插件直给,不占用宿主字典的 labelKey,每项须为 1 到 40 字符。`SETTING_DESCRIPTOR` 是 `createSettingsDescriptor('zh-CN')` 的兼容快照。英文自定义 baseUrl 标签受 40 字符上限约束,未重复「留空不注册」提示,该语义由默认空串与上文承担 |
+| 字段描述 | `src/sources/settings.ts` 的 `createSettingsDescriptor(locale)` | 11 个字段:首个是 `preferred-endpoint` 的 `select`(默认 `auto`,6 个选项见下表),其后每个内置端点一个 `switch`(默认启用)与一个 `secret`(API Key,无默认值,`sourceCredential` 绑定该端点 id 与固定 baseUrl),加两个可选 `text`(自定义 OpenAI/Anthropic 兼容端点 baseUrl,默认空串,留空即不注册)及各自一个 `secret`(自定义端点 API Key,无默认值,`sourceCredential` 绑定自定义端点 id 与对应 baseUrl 字段键)。标签来自同一份 zh-CN/en-US 双语表,按激活时的宿主语言选一侧;label 由插件直给,不占用宿主字典的 labelKey,字段与选项标签每项须为 1 到 40 字符。`SETTING_DESCRIPTOR` 是 `createSettingsDescriptor('zh-CN')` 的兼容快照。英文自定义 baseUrl 标签受 40 字符上限约束,未重复「留空不注册」提示,该语义由默认空串与上文承担 |
 | 登记 | `activate` → 读取 `context.settings.locale()` → `registerSettingsSurface(context, locale)` | 激活时先读取宿主语言:返回 `en-US` 用英文,其余用中文;方法缺失或读取抛错只写日志并回退 zh-CN,不阻断注册。登记时按传入 locale 生成描述,与 `registerSource` 同法:只登记描述、不交控件;引擎整份拒绝(如 `PluginSettingsError`)时只写日志继续,不拖住端点注册;释放函数随引擎 disposer 集合,停用随引擎清理。标签在激活时定型,切换宿主语言需重新激活 |
 | 读侧 | `context.settings.values()` | 只读自身命名空间:覆盖值优先,否则默认值;`secret` 字段完全不返回,连「是否已配置」也不可见 |
 | 变更订阅 | `activate` → `context.settings.onChange` | 宿主落盘后回调,不占限流名额;回调里重读 `readEndpointState`:当前存在的自定义端点重新 `registerSource`(宿主替换本插件旧声明),已登记但当前不存在的 custom id 调 `unregisterSource`;订阅失败或回调内异常只写日志,读不到设置时保留现有声明 |
-| 执行过滤 | `run.ts` 的 `resolveTargetDescriptor` | 每次 run 前重读 `values()` 推导启停:目标端点被停用按 `endpoint-disabled` 拒绝,不发 run、不花额度;未传描述时取「启用的内置端点 + 自定义端点」的第一个,全部停用同样拒绝;解析出的目标端点 id 作为本次 `provider.run` 的 `sourceId` |
+| 执行过滤与首选 | `run.ts` 的 `resolveTargetDescriptor` | 每次 run 前重读 `values()` 推导启停与首选:`preferredId` 仅在该值属于「启用的内置端点 + 已实例化自定义端点」时生效,否则回退候选首项;全部停用或显式目标被停用仍按 `endpoint-disabled` 拒绝,不发 run、不花额度;解析出的目标端点 id 作为本次 `provider.run` 的 `sourceId` |
 | 自定义端点 | `CUSTOM_OPENAI_SOURCE` / `CUSTOM_ANTHROPIC_SOURCE` 模板 | 按设置的 baseUrl 实例化(去空白与尾部斜杠),过一遍 `validateSourceDescriptor` 后注册;设置变更时按新 baseUrl 重新登记或注销声明;模板只声明 `text:generate` 与 `prompt:system` 的最小能力集,不带 limits 与未经验证的能力 |
+
+`preferred-endpoint` select 的六个选项(值与 `SourceDescriptor.id` 一致,`auto` 之外均是已知端点 id;标签按 locale 成对且每项不超过 40 字符):
+
+| value | zh-CN label | en-US label |
+|:---:|:---:|:---:|
+| `auto` | 自动(按内置优先级) | Auto (built-in priority) |
+| `deepseek-anthropic` | DeepSeek(Anthropic 形态) | DeepSeek (Anthropic format) |
+| `openai` | OpenAI | OpenAI |
+| `anthropic` | Anthropic | Anthropic |
+| `custom-openai` | 自定义 OpenAI 兼容 | Custom OpenAI-compatible |
+| `custom-anthropic` | 自定义 Anthropic 兼容 | Custom Anthropic-compatible |
+
+`auto` 不是端点 id,读取时不进入 `preferredId`;自定义端点选项只有在 baseUrl 非空且通过描述校验时才会出现在运行时候选中。
 
 可用性判定分两层,口径刻意不重叠:
 
-- **插件层只判启停。** 开关字段的读取口径是 `!== false` 即启用:缺省与类型异常都按默认启用,设置读取失败(如能力异常)时整份按未配置处理,不让设置表面的故障挡住执行主链路。
+- **插件层判启停与候选资格。** 开关字段的读取口径是 `!== false` 即启用:缺省与类型异常都按默认启用,设置读取失败(如能力异常)时整份按未配置处理,不让设置表面的故障挡住执行主链路。首选字段只接受已知端点 id:`auto`、未知值、非字符串与读取失败都记为 null;选中偏好不绕过启停与自定义 baseUrl 校验,不在候选中即回退候选首项,不报错。
 - **引擎层判密钥。** `secret` 字段对插件完全不可见,插件不猜、也不问「有没有 Key」;无 Key 的端点由引擎在执行时抛 `PluginProviderRunError` 的 `credential-missing`,两条封装原样上抛。停用优先于凭证:端点被停用时连执行都不发起,轮不到凭证判定。
 
 凭证接线由宿主的显式映射完成:本插件只在 5 个 `secret` 字段上声明 `sourceCredential`,不读取也不保存密钥。宿主在 `pluginSettings.set` 保存映射字段时解析 baseUrl(固定值,或同份描述里 baseUrl 字段当前生效值)并调用 `writeSourceCredential`,写入与 `provider:run` 读取相同的「端点 id + 规范化 baseUrl」键;`secretConfigured` 取 `readSourceCredential` 的 `status === 'ok'`,`reset` / `resetAll` 只清除当前映射基址的对应记录。自定义端点 baseUrl 修改后旧基址的凭证不会自动迁移或清理,新基址读不到旧 Key(同 sourceId 的旧记录会得到 stale),需要重新填写;这是既有 stale 保护的一部分。
@@ -125,11 +138,11 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 
 ## 六、缺口与未定稿
 
-原「自定义端点没有密钥字段」缺口已由 10 字段描述中的两个自定义端点 `secret` 字段及其 `sourceCredential` 映射补齐。设置值变更订阅与编辑后的自定义端点声明刷新已接通:宿主提供 `settings.onChange`,插件激活期订阅,回调重读设置并重新登记或注销自定义端点;启停过滤仍在每次 run 前重读 `values()`,因为启用开关只影响执行、不影响注册。其余缺口如下。
+原「自定义端点没有密钥字段」缺口已由 11 字段描述中的两个自定义端点 `secret` 字段及其 `sourceCredential` 映射补齐。首选供应端点已接通:`preferred-endpoint` select(默认 `auto`)由 `readEndpointState` 解析为 `preferredId`,`resolveTargetDescriptor` 仅在候选内应用偏好,偏好被停用、未配置或读取失败时回退首个候选,不改变显式描述的原语义;两条封装每次 run 前重读设置,并把解析出的目标 id 作为 `sourceId`。设置值变更订阅与编辑后的自定义端点声明刷新已接通:宿主提供 `settings.onChange`,插件激活期订阅,回调重读设置并重新登记或注销自定义端点;启停过滤与首选仍在每次 run 前重读 `values()`,因为启用开关与首选只影响执行、不影响注册。其余缺口如下。
 
 | 缺口 | 现状 | 需要什么 |
 |:---:|:---|:---|
-| 界面默认选择与端点归属待宿主 | 显式选择已落地:两条封装把解析出的目标端点 id 作为 `sourceId` 传给宿主,未传时宿主仍取该能力的第一个端点;但宿主没有界面记录「某项能力默认用哪个端点」,`sourceId` 也未按插件限定可选集合,拿到 `provider:run` 的插件仍可在其他插件声明的端点上发起调用 | 宿主提供用户级默认端点选择与按插件的可选集合约束;失败回退策略仍未定 |
+| 宿主级默认选择与端点归属待宿主 | 本插件级首选端点已落地:设置页的 `preferred-endpoint` select 让用户在本插件候选内选首选,两条封装每次 run 前把解析出的目标端点 id 作为 `sourceId` 传给宿主,未传时宿主仍取该能力的第一个端点;偏好不可用时只在本插件内回退首个启用候选,显式描述仍优先。宿主侧仍无用户级、跨插件的「某项能力默认用哪个端点」记录,`sourceId` 也未按调用方限定可选集合,拿到 `provider:run` 的插件仍可在其他插件声明的端点上发起调用;本插件的设置不约束其他调用方或会话主链路 | 宿主提供用户级或全局默认端点选择与按调用方限定的可选集合约束,并明确跨调用者的失败回退策略 |
 | `openai-chat` 剩余限制 | `text.generate` 与 `models.list` 已接通;`text.generate` 只支持文本内容,不支持 `image`/`document` 文件块、`tools` 与 `tool_calls` 增量、`thinking`/`search`/`title` 请求映射,也没有 `reasoning_effort`/`stream_options`;宿主现有用例为离线 fetch 桩,真实端点端到端未验证。详见 2.3 | 按需补齐多模态、工具增量与专属请求字段映射;在真实 OpenAI 兼容端点验证流式 `text.generate` 与 `models.list` |
 | doubao 未内置 | `schemas/examples/doubao.descriptor.json` 已按调研落成方言示例,但豆包的 `reasoning:think` 形态(type-toggle 加 effort-level 并存、responseField)超出本版 Schema 的单分叉表达,未内置注册 | Schema 演进后再评估;见 docs/spec.md 第八节 |
 
