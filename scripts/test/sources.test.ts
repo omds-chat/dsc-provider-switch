@@ -21,7 +21,8 @@ import {
   deactivate,
   OPENAI_SOURCE,
   PREFERRED_ENDPOINT_FIELD_KEY,
-  registerBuiltinSources,
+ registerBuiltinSources,
+  registerCustomSources,
   runModelsList,
   runTextGenerate,
   toEngineDescriptor,
@@ -55,9 +56,9 @@ interface FakeContext {
   readonly registered: EngineSourceDescriptor[]
   readonly runs: RecordedCall[]
   readonly logs: string[]
-  /** run 的返回队列;空队列返回一个只产出一条 text 事件的流 */
+  /** run 的返回队列;每次 run 无抛错时取一条,空队列返回只产出一条 text 事件的流 */
   runResults: ProviderRunResult[]
-  /** run 的抛错队列;非空时 run 直接抛出 */
+  /** run 的抛错队列;每次 run 先取一条抛出,为空时再取 runResults,两队列配合按调用顺序脚本化失败与成功 */
   runErrors: unknown[]
   /** settings.values() 的返回值;测试中直接改写这个对象 */
   readonly settingValues: Record<string, string | number | boolean>
@@ -493,4 +494,284 @@ test('runModelsList: 首选 custom-openai 且配置 baseUrl 时 sourceId 取 cus
   assert.equal(runs[0]?.capability, 'models.list')
   assert.deepEqual(runs[0]?.payload, {})
   assert.deepEqual(runs[0]?.options, { sourceId: CUSTOM_OPENAI_SOURCE.id })
+})
+
+/* ---------- 7. 运行时 sourceId 不可用的候选回退 ---------- */
+
+/** 构造宿主 PluginProviderRunError 中 sourceId 不可用的错误形态 */
+const capabilityUnavailable = (sourceId: string): Error =>
+  Object.assign(new Error('source unavailable: ' + sourceId), {
+    name: 'PluginProviderRunError',
+    code: 'capability-unavailable',
+    capability: 'text.generate',
+    sourceId,
+  })
+
+/** 取出每次 provider.run 的 sourceId,校验尝试顺序 */
+const sourceIdsOf = (runs: readonly RecordedCall[]): (string | undefined)[] =>
+  runs.map((call) => call.options?.sourceId)
+
+/** 构造一次 models.list 的成功结果 */
+const modelsResult = (...ids: string[]): ProviderRunResult => ({
+  kind: 'models',
+  models: ids.map((id) => ({ id })),
+})
+
+test('runTextGenerate: auto 下首个候选 capability-unavailable 时回退下一候选并成功返回', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.runErrors.push(capabilityUnavailable(DEEPSEEK_ANTHROPIC_SOURCE.id))
+  const result = await runTextGenerate(fake.context, { model: 'deepseek-chat', messages: [] })
+  assert.equal(result.kind, 'stream')
+  assert.deepEqual(sourceIdsOf(fake.runs), [DEEPSEEK_ANTHROPIC_SOURCE.id, OPENAI_SOURCE.id])
+  assert.ok(fake.runs.every((call) => call.capability === 'text.generate'))
+  assert.deepEqual(fake.runs[1]?.payload, fake.runs[0]?.payload)
+})
+
+test('runTextGenerate: 首选 openai capability-unavailable 时回退原顺序的下一候选并成功返回', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = OPENAI_SOURCE.id
+  fake.runErrors.push(capabilityUnavailable(OPENAI_SOURCE.id))
+  const result = await runTextGenerate(fake.context, { model: 'gpt-test', messages: [] })
+  assert.equal(result.kind, 'stream')
+  assert.deepEqual(sourceIdsOf(fake.runs), [OPENAI_SOURCE.id, DEEPSEEK_ANTHROPIC_SOURCE.id])
+  assert.equal((fake.runs[1]?.payload as TextGeneratePayload).model, 'gpt-test')
+})
+
+test('runTextGenerate: 前两个候选 capability-unavailable 时继续到第三个候选成功', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.runErrors.push(
+    capabilityUnavailable(DEEPSEEK_ANTHROPIC_SOURCE.id),
+    capabilityUnavailable(OPENAI_SOURCE.id),
+  )
+  const result = await runTextGenerate(fake.context, { model: 'claude', messages: [], maxTokens: 1024 })
+  assert.equal(result.kind, 'stream')
+  assert.deepEqual(sourceIdsOf(fake.runs), [
+    DEEPSEEK_ANTHROPIC_SOURCE.id,
+    OPENAI_SOURCE.id,
+    ANTHROPIC_SOURCE.id,
+  ])
+})
+
+test('runTextGenerate: 全部候选 capability-unavailable 时抛最后错误且按顺序尝试', async () => {
+  reset()
+  const fake = createFakeContext()
+  const errors = BUILTIN_SOURCES.map((descriptor) => capabilityUnavailable(descriptor.id))
+  fake.runErrors.push(...errors)
+  let caught: unknown
+  try {
+    await runTextGenerate(fake.context, { model: 'claude', messages: [], maxTokens: 1024 })
+  } catch (error) {
+    caught = error
+  }
+  assert.strictEqual(caught, errors[errors.length - 1])
+  assert.equal((caught as { code?: string }).code, 'capability-unavailable')
+  assert.deepEqual(sourceIdsOf(fake.runs), [
+    DEEPSEEK_ANTHROPIC_SOURCE.id,
+    OPENAI_SOURCE.id,
+    ANTHROPIC_SOURCE.id,
+  ])
+})
+
+test('runTextGenerate: 非 capability-unavailable 的错误不重试, 仅尝试一次', async () => {
+  reset()
+  const cases: [string, unknown][] = [
+    ['credential-missing', Object.assign(new Error('denied'), { name: 'PluginProviderRunError', code: 'credential-missing' })],
+    ['protocol-error', Object.assign(new Error('bad response'), { name: 'PluginProviderRunError', code: 'protocol-error' })],
+    ['endpoint-unreachable', Object.assign(new Error('network failed'), { name: 'PluginProviderRunError', code: 'endpoint-unreachable' })],
+    ['无 code 的错误', new Error('rate limited')],
+  ]
+  for (const [label, expected] of cases) {
+    const fake = createFakeContext()
+    fake.runErrors.push(expected)
+    let caught: unknown
+    try {
+      await runTextGenerate(fake.context, { model: 'deepseek-chat', messages: [] })
+    } catch (error) {
+      caught = error
+    }
+    assert.strictEqual(caught, expected, label + ' 应原样上抛')
+    assert.equal(fake.runs.length, 1, label + ' 不应重试')
+    assert.deepEqual(sourceIdsOf(fake.runs), [DEEPSEEK_ANTHROPIC_SOURCE.id], label)
+  }
+})
+
+test('runTextGenerate: 请求组装失败不发起 run, 也不降级重试', async () => {
+  reset()
+  const fake = createFakeContext()
+  await assert.rejects(
+    runTextGenerate(fake.context, { model: '', messages: [] }),
+    (error: unknown) => (error as { code?: string }).code === 'invalid-request',
+  )
+  assert.equal(fake.runs.length, 0)
+})
+
+test('runTextGenerate: 回退到的下一候选组装失败时立即抛出, 不再尝试其余候选', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = OPENAI_SOURCE.id
+  fake.runErrors.push(capabilityUnavailable(OPENAI_SOURCE.id))
+  // openai 声明了 tool:web-search;回退的下一候选 deepseek-anthropic 未声明,组装即拒绝
+  await assert.rejects(
+    runTextGenerate(fake.context, { model: 'gpt-test', messages: [], search: true }),
+    (error: unknown) => (error as { code?: string }).code === 'capability-unsupported',
+  )
+  assert.deepEqual(sourceIdsOf(fake.runs), [OPENAI_SOURCE.id])
+})
+
+test('runTextGenerate: 首选已接受自定义端点不可用时回退原候选顺序的内置端点', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://gw.example.com/v1'
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = CUSTOM_OPENAI_SOURCE.id
+  registerCustomSources(fake.context)
+  fake.runErrors.push(capabilityUnavailable(CUSTOM_OPENAI_SOURCE.id))
+  const result = await runTextGenerate(fake.context, { model: 'gpt-test', messages: [] })
+  assert.equal(result.kind, 'stream')
+  assert.deepEqual(sourceIdsOf(fake.runs), [CUSTOM_OPENAI_SOURCE.id, DEEPSEEK_ANTHROPIC_SOURCE.id])
+})
+
+test('runTextGenerate: 显式 descriptor capability-unavailable 时不回退, 仅尝试一次', async () => {
+  reset()
+  const fake = createFakeContext()
+  const expected = capabilityUnavailable(OPENAI_SOURCE.id)
+  fake.runErrors.push(expected)
+  let caught: unknown
+  try {
+    await runTextGenerate(fake.context, { model: 'gpt-test', messages: [] }, OPENAI_SOURCE)
+  } catch (error) {
+    caught = error
+  }
+  assert.strictEqual(caught, expected)
+  assert.deepEqual(sourceIdsOf(fake.runs), [OPENAI_SOURCE.id])
+})
+
+test('runTextGenerate: auto 与首选端点正常成功时均只尝试一次', async () => {
+  reset()
+  const autoFake = createFakeContext()
+  const autoResult = await runTextGenerate(autoFake.context, { model: 'deepseek-chat', messages: [] })
+  assert.equal(autoResult.kind, 'stream')
+  assert.deepEqual(sourceIdsOf(autoFake.runs), [DEEPSEEK_ANTHROPIC_SOURCE.id])
+  const preferredFake = createFakeContext()
+  preferredFake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = OPENAI_SOURCE.id
+  const preferredResult = await runTextGenerate(preferredFake.context, { model: 'gpt-test', messages: [] })
+  assert.equal(preferredResult.kind, 'stream')
+  assert.deepEqual(sourceIdsOf(preferredFake.runs), [OPENAI_SOURCE.id])
+})
+
+test('runModelsList: auto 下首个候选 capability-unavailable 时回退下一候选并成功返回', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.runErrors.push(capabilityUnavailable(DEEPSEEK_ANTHROPIC_SOURCE.id))
+  fake.runResults.push(modelsResult('m-fallback'))
+  const ids = await runModelsList(fake.context)
+  assert.deepEqual([...ids], ['m-fallback'])
+  assert.deepEqual(sourceIdsOf(fake.runs), [DEEPSEEK_ANTHROPIC_SOURCE.id, OPENAI_SOURCE.id])
+  assert.ok(fake.runs.every((call) => call.capability === 'models.list'))
+  assert.deepEqual(fake.runs.map((call) => call.payload), [{}, {}])
+})
+
+test('runModelsList: 首选 openai capability-unavailable 时回退原顺序的下一候选并成功返回', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = OPENAI_SOURCE.id
+  fake.runErrors.push(capabilityUnavailable(OPENAI_SOURCE.id))
+  fake.runResults.push(modelsResult('m-next'))
+  const ids = await runModelsList(fake.context)
+  assert.deepEqual([...ids], ['m-next'])
+  assert.deepEqual(sourceIdsOf(fake.runs), [OPENAI_SOURCE.id, DEEPSEEK_ANTHROPIC_SOURCE.id])
+})
+
+test('runModelsList: 全部候选 capability-unavailable 时抛最后错误且按顺序尝试', async () => {
+  reset()
+  const fake = createFakeContext()
+  const errors = BUILTIN_SOURCES.map((descriptor) => capabilityUnavailable(descriptor.id))
+  fake.runErrors.push(...errors)
+  let caught: unknown
+  try {
+    await runModelsList(fake.context)
+  } catch (error) {
+    caught = error
+  }
+  assert.strictEqual(caught, errors[errors.length - 1])
+  assert.equal((caught as { code?: string }).code, 'capability-unavailable')
+  assert.deepEqual(sourceIdsOf(fake.runs), [
+    DEEPSEEK_ANTHROPIC_SOURCE.id,
+    OPENAI_SOURCE.id,
+    ANTHROPIC_SOURCE.id,
+  ])
+  assert.ok(fake.runs.every((call) => call.capability === 'models.list'))
+  assert.deepEqual(fake.runs.map((call) => call.payload), [{}, {}, {}])
+})
+
+test('runModelsList: 非 capability-unavailable 的错误不重试, 仅尝试一次', async () => {
+  reset()
+  const cases: [string, unknown][] = [
+    ['credential-missing', Object.assign(new Error('denied'), { name: 'PluginProviderRunError', code: 'credential-missing' })],
+    ['protocol-error', Object.assign(new Error('bad response'), { name: 'PluginProviderRunError', code: 'protocol-error' })],
+    ['endpoint-unreachable', Object.assign(new Error('network failed'), { name: 'PluginProviderRunError', code: 'endpoint-unreachable' })],
+    ['无 code 的错误', new Error('rate limited')],
+  ]
+  for (const [label, expected] of cases) {
+    const fake = createFakeContext()
+    fake.runErrors.push(expected)
+    fake.runResults.push(modelsResult('should-not-be-used'))
+    let caught: unknown
+    try {
+      await runModelsList(fake.context)
+    } catch (error) {
+      caught = error
+    }
+    assert.strictEqual(caught, expected, label + ' 应原样上抛')
+    assert.equal(fake.runs.length, 1, label + ' 不应重试')
+    assert.deepEqual(sourceIdsOf(fake.runs), [DEEPSEEK_ANTHROPIC_SOURCE.id], label)
+  }
+})
+
+test('runModelsList: 结果形态不符按 invalid-request 立即抛出, 不回退下一候选', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.runResults.push({ kind: 'stream', events: (async function* () {})() })
+  fake.runResults.push(modelsResult('should-not-be-used'))
+  let caught: unknown
+  try {
+    await runModelsList(fake.context)
+  } catch (error) {
+    caught = error
+  }
+  assert.equal((caught as { code?: string }).code, 'invalid-request')
+  assert.equal(fake.runs.length, 1)
+  assert.deepEqual(sourceIdsOf(fake.runs), [DEEPSEEK_ANTHROPIC_SOURCE.id])
+})
+
+test('runModelsList: 显式自定义 descriptor capability-unavailable 时不回退, 仅尝试一次', async () => {
+  reset()
+  const fake = createFakeContext()
+  const expected = capabilityUnavailable(CUSTOM_OPENAI_SOURCE.id)
+  fake.runErrors.push(expected)
+  let caught: unknown
+  try {
+    await runModelsList(fake.context, CUSTOM_OPENAI_SOURCE)
+  } catch (error) {
+    caught = error
+  }
+  assert.strictEqual(caught, expected)
+  assert.deepEqual(sourceIdsOf(fake.runs), [CUSTOM_OPENAI_SOURCE.id])
+})
+
+test('runModelsList: auto 与首选端点正常成功时均只尝试一次', async () => {
+  reset()
+  const autoFake = createFakeContext()
+  autoFake.runResults.push(modelsResult('auto-model'))
+  const autoIds = await runModelsList(autoFake.context)
+  assert.deepEqual([...autoIds], ['auto-model'])
+  assert.deepEqual(sourceIdsOf(autoFake.runs), [DEEPSEEK_ANTHROPIC_SOURCE.id])
+  const preferredFake = createFakeContext()
+  preferredFake.settingValues[PREFERRED_ENDPOINT_FIELD_KEY] = OPENAI_SOURCE.id
+  preferredFake.runResults.push(modelsResult('preferred-model'))
+  const preferredIds = await runModelsList(preferredFake.context)
+  assert.deepEqual([...preferredIds], ['preferred-model'])
+  assert.deepEqual(sourceIdsOf(preferredFake.runs), [OPENAI_SOURCE.id])
 })
