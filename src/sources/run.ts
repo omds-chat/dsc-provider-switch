@@ -4,8 +4,8 @@
  * 组装是纯函数:把与协议无关的请求对照描述的 text:generate 声明逐项校验,
  * 产出引擎载荷;执行把载荷连同解析出的目标端点 id 作为 sourceId 交给
  * context.provider.run,引擎按该端点读凭证、调内核,插件拿不到端点描述里的凭证与请求对象。
- * 执行前按设置过滤停用端点:每次 run 前读一遍 settings.values() 推导启停
- * (宿主没有变更推送),目标端点被停用时按 endpoint-disabled 拒绝,不发 run、不花额度。
+ * 执行前按设置过滤停用端点:每次 run 前读一遍 settings.values() 推导启停,
+ * 不依赖设置变更回调送达;目标端点被停用时按 endpoint-disabled 拒绝,不发 run、不花额度。
  * 密钥的存在性不参与插件侧判定:secret 字段在 values() 里完全不出现,
  * 无 Key 的端点由引擎在执行时抛 credential-missing,本层原样上抛。
  * 引擎错误(PluginCapabilityError、PluginRateLimitError、PluginProviderRunError)原样抛出,

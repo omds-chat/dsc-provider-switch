@@ -42,6 +42,7 @@ node scripts/validate-specs.mjs <meta.json> --schema meta # 校验单个运行�
 | 主题 | 上游文档口径 | 实现/本仓口径 | 本仓处置 |
 |:---:|:---:|:---:|:---:|
 | 来源描述文件的归属 | 上游规范区不含来源描述文件:[spec-version.json](https://github.com/omds-chat/dsc-plugin-template/blob/main/specs/spec-version.json) 4-7 行的 `schemas` 只登记清单与运行时 meta 两份 Schema,上游 `schemas/` 目录也没有 descriptor 条目 | 本仓的来源描述由 [docs/spec.md](../docs/spec.md) 承担权威口径,结构契约在 [schemas/source-descriptor.schema.json](../schemas/source-descriptor.schema.json),五份方言样例为 [schemas/examples/](../schemas/examples/) 下的 `*.descriptor.json`,校验脚本对它们单独成段([scripts/validate-specs.mjs](../scripts/validate-specs.mjs) 第 3、4 段) | 保留为本仓自有资产,不进入上游副本,也不反向要求上游收录 |
+| 供应端点声明的替换与注销 | 上游运行时规范只列 `context.provider.registerSource`,没有注销成员,也未说明同一插件对同 id 再次声明的合并口径 | 宿主 dsc-plugin-engine 的 `declareSource` 对同一 owner 同 id 用新定义替换旧条目;`context.provider.unregisterSource(id)` 同步撤销本插件自己的该 id 声明,不占 `provider:source` 限流名额 | 本插件按宿主实现使用设置变更订阅刷新自定义端点声明;上游规范副本不改,待上游收录 |
 
 ## 语言
 

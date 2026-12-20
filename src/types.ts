@@ -138,13 +138,15 @@ export interface ProviderRunOptions {
 
 /**
  * 能力 provider:source 与 provider:run 暴露的上下文成员。
- * registerSource 只登记描述(限流 50 次/10 秒,仅登记);run 发起执行
+ * registerSource 只登记描述(限流 50 次/10 秒,仅登记),同一插件对同 id 的再次声明替换旧定义;
+ * unregisterSource 同步撤销本插件该 id 的声明,只删自己的条目,不占限流名额;run 发起执行
  * (限流 10 次/10 秒,15 秒只覆盖建立调用,流式回流惰性产出)。
  * 未申请对应能力时调用抛 PluginCapabilityError;执行失败抛引擎的
  * PluginProviderRunError,按 error.code 区分原因。
  */
 export interface PluginProviderApi {
   registerSource(descriptor: EngineSourceDescriptor): void
+  unregisterSource(id: string): void
   run(
     capability: 'text.generate',
     payload: TextGeneratePayload,
@@ -213,11 +215,13 @@ export interface SettingDescriptor {
  * register 在激活期登记字段描述,返回释放函数,停用随引擎清理;
  * values 只读自身设置值:用户覆盖值优先,否则默认值,secret 字段不返回任何值
  * (连「是否已配置」也不可见),密钥的存在性由引擎在执行时判定。
- * 写侧不在插件上下文:改动只由用户在宿主设置页保存,插件读不到变更推送。
+ * 写侧不在插件上下文:改动只由用户在宿主设置页保存;onChange 订阅设置变更,返回释放函数,
+ * 回调不占限流名额。旧宿主可能不提供该成员,调用前先判断是否存在。
  */
 export interface PluginSettingsApi {
   register(descriptor: SettingDescriptor): () => void
   values(): Record<string, SettingValue>
+  onChange?(handler: (change: unknown) => void): () => void
 }
 
 /* ---------- 上下文与插件对象 ---------- */

@@ -6,8 +6,8 @@
  * context.settings.values() 的只读快照,secret 字段不返回任何值——连「是否已配置」
  * 也看不到,所以密钥的存在性不参与插件侧判定,无 Key 的端点由引擎在执行时
  * 抛 PluginProviderRunError 的 credential-missing,两条封装原样上抛。
- * 宿主本轮没有变更推送能力:插件在每次 run 前重新读一遍 values(),
- * 不依赖变更回调,也不自行缓存启停状态。
+ * 宿主提供 settings.onChange:激活时订阅设置变更,回调里重读自定义端点并同步声明;
+ * 两条封装仍在每次 run 前重新读一遍 values() 做启停过滤,不依赖回调送达,也不缓存启停状态。
  */
 
 import {
@@ -131,13 +131,16 @@ export const registerSettingsSurface = (context: PluginContext): void => {
 /**
  * 一次执行前的设置快照:启用的内置端点与可用的自定义端点描述。
  * 设置读取失败按未配置处理:内置端点全部按默认启用,自定义端点不推导,
- * 不让设置表面的故障挡住执行主链路。
+ * 不让设置表面的故障挡住执行主链路;settingsRead 标出读取失败,
+ * 供声明刷新区分「用户清空了配置」与「暂时读不到设置」。
  */
 export interface EndpointRuntimeState {
   /** 启用的内置端点 id,按内置优先级顺序排列 */
   readonly enabledBuiltinIds: readonly string[]
   /** 由设置里的 baseUrl 实例化并通过结构校验的自定义端点描述 */
   readonly customSources: readonly SourceDescriptor[]
+  /** 设置值是否读取成功;为 false 时 customSources 为空只是读取失败,不代表配置被清空 */
+  readonly settingsRead: boolean
 }
 
 /** 基址的插件侧预处理:去首尾空白与尾部斜杠;其余形态交给描述校验器判 */
@@ -164,9 +167,11 @@ const CUSTOM_SOURCE_FIELDS: readonly (readonly [string, SourceDescriptor])[] = [
  */
 export const readEndpointState = (context: PluginContext): EndpointRuntimeState => {
   let values: Record<string, SettingValue> = {}
+  let settingsRead = true
   try {
     values = context.settings.values()
   } catch {
+    settingsRead = false
     values = {}
   }
   const enabledBuiltinIds = BUILTIN_SOURCES.filter(
@@ -188,14 +193,15 @@ export const readEndpointState = (context: PluginContext): EndpointRuntimeState 
     }
     customSources.push(source)
   }
-  return { enabledBuiltinIds, customSources }
+  return { enabledBuiltinIds, customSources, settingsRead }
 }
 
 /**
  * 按激活时的设置值注册自定义端点(baseUrl 留空或非法即不注册)。
  * 引擎对同 id 冲突的合并口径在引擎侧,单条被拒只写日志并继续。
- * 这是激活期的一次性登记:设置页改动后的重新注册时机待宿主提供途径,
- * 记在设计文档第六节;两条封装在每次 run 前重新推导描述,不受此限制。
+ * 激活时调用一次;之后的设置变更由 index.ts 的 onChange 回调重读状态,
+ * 对仍存在的自定义端点重新登记(宿主按同 owner 同 id 替换旧定义),对已清空的 id 注销声明。
+ * 两条封装在每次 run 前重新推导描述,不受此限制。
  */
 export const registerCustomSources = (context: PluginContext): readonly string[] => {
   const registered: string[] = []

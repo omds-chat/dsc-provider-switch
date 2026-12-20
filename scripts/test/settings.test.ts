@@ -42,6 +42,7 @@ import type {
 interface FakeContext {
   readonly context: PluginContext
   readonly registered: EngineSourceDescriptor[]
+  readonly unregistered: string[]
   readonly runs: {
     readonly capability: string
     readonly payload: unknown
@@ -49,6 +50,9 @@ interface FakeContext {
   }[]
   readonly logs: string[]
   readonly settingValues: Record<string, string | number | boolean>
+  readonly changeHandlers: ((change: unknown) => void)[]
+  readonly disposedHandlers: ((change: unknown) => void)[]
+  emitChange(change?: unknown): void
   registeredSettingDescriptor: SettingDescriptor | null
   readonly runResults: ProviderRunResult[]
   readonly runErrors: unknown[]
@@ -56,9 +60,12 @@ interface FakeContext {
 
 const createFakeContext = (): FakeContext => {
   const registered: EngineSourceDescriptor[] = []
+  const unregistered: string[] = []
   const runs: { capability: string; payload: unknown; options: ProviderRunOptions | undefined }[] = []
   const logs: string[] = []
   const settingValues: Record<string, string | number | boolean> = {}
+  const changeHandlers: ((change: unknown) => void)[] = []
+  const disposedHandlers: ((change: unknown) => void)[] = []
   let registeredSettingDescriptor: SettingDescriptor | null = null
   const runResults: ProviderRunResult[] = []
   const runErrors: unknown[] = []
@@ -82,10 +89,28 @@ const createFakeContext = (): FakeContext => {
         }
       },
       values: () => ({ ...settingValues }),
+      onChange: (handler) => {
+        changeHandlers.push(handler)
+        let disposed = false
+        return () => {
+          if (disposed) {
+            return
+          }
+          disposed = true
+          disposedHandlers.push(handler)
+          const index = changeHandlers.indexOf(handler)
+          if (index >= 0) {
+            changeHandlers.splice(index, 1)
+          }
+        }
+      },
     },
     provider: {
       registerSource: (descriptor) => {
         registered.push(descriptor)
+      },
+      unregisterSource: (id) => {
+        unregistered.push(id)
       },
       run: async (capability: string, payload: unknown, options?: ProviderRunOptions) => {
         runs.push({ capability, payload, options })
@@ -105,9 +130,17 @@ const createFakeContext = (): FakeContext => {
   return {
     context,
     registered,
+    unregistered,
     runs,
     logs,
     settingValues,
+    changeHandlers,
+    disposedHandlers,
+    emitChange: (change = {}) => {
+      for (const handler of [...changeHandlers]) {
+        handler(change)
+      }
+    },
     get registeredSettingDescriptor() {
       return registeredSettingDescriptor
     },
@@ -559,4 +592,262 @@ test('凭据形态只进描述不进设置:secret 值不被任何读取路径带
   const state = readEndpointState(fake.context)
   assert.deepEqual(state.enabledBuiltinIds, BUILTIN_SOURCES.map((descriptor) => descriptor.id))
   assert.equal(state.customSources.length, 0)
+})
+
+/* ---------- 5. 设置变更订阅与自定义端点声明同步 ---------- */
+
+const customCalls = (fake: FakeContext, id: string): EngineSourceDescriptor[] =>
+  fake.registered.filter((descriptor) => descriptor.id === id)
+
+test('设置变更: 自定义 baseUrl 从 A 改 B 后重新登记新描述且不注销', () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
+  activate(fake.context)
+  assert.equal(fake.changeHandlers.length, 1, '激活时订阅设置变更')
+  assert.equal(customCalls(fake, CUSTOM_OPENAI_SOURCE.id).length, 1)
+
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://b.example.com/v1'
+  fake.emitChange({ kind: 'changed' })
+
+  const calls = customCalls(fake, CUSTOM_OPENAI_SOURCE.id)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1]?.id, CUSTOM_OPENAI_SOURCE.id)
+  assert.equal(calls[1]?.baseUrl, 'https://b.example.com/v1')
+  assert.equal(calls[1]?.format, 'openai-chat')
+  assert.deepEqual(fake.unregistered, [])
+  assert.ok(
+    fake.logs.some((message) =>
+      message.includes('已注册自定义端点 custom-openai (https://b.example.com/v1)'),
+    ),
+  )
+})
+
+test('设置变更: 清空 baseUrl 后注销对应 custom id, 重复变更不重复注销', () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
+  activate(fake.context)
+
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = ''
+  fake.emitChange({ kind: 'reset' })
+  assert.deepEqual(fake.unregistered, [CUSTOM_OPENAI_SOURCE.id])
+  assert.equal(customCalls(fake, CUSTOM_OPENAI_SOURCE.id).length, 1)
+  assert.ok(fake.logs.some((message) => message.includes('已注销自定义端点 custom-openai')))
+
+  fake.emitChange({ kind: 'reset' })
+  assert.deepEqual(fake.unregistered, [CUSTOM_OPENAI_SOURCE.id], '集合已清理, 不重复注销')
+})
+
+test('设置变更: 新增 baseUrl 后注册自定义端点', () => {
+  reset()
+  const fake = createFakeContext()
+  activate(fake.context)
+  assert.equal(customCalls(fake, CUSTOM_ANTHROPIC_SOURCE.id).length, 0)
+
+  fake.settingValues[CUSTOM_ANTHROPIC_URL_FIELD_KEY] = 'https://relay.example.com'
+  fake.emitChange({ kind: 'added' })
+  const calls = customCalls(fake, CUSTOM_ANTHROPIC_SOURCE.id)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]?.baseUrl, 'https://relay.example.com')
+  assert.equal(calls[0]?.format, 'anthropic-messages')
+  assert.deepEqual(fake.unregistered, [])
+})
+
+test('设置变更: 只清空一个自定义端点时另一个保持登记且不注销', () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://gw.example.com/v1'
+  fake.settingValues[CUSTOM_ANTHROPIC_URL_FIELD_KEY] = 'https://relay.example.com'
+  activate(fake.context)
+  assert.equal(customCalls(fake, CUSTOM_OPENAI_SOURCE.id).length, 1)
+  assert.equal(customCalls(fake, CUSTOM_ANTHROPIC_SOURCE.id).length, 1)
+
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = '   '
+  fake.emitChange({ kind: 'changed' })
+  assert.deepEqual(fake.unregistered, [CUSTOM_OPENAI_SOURCE.id])
+  const anthropicCalls = customCalls(fake, CUSTOM_ANTHROPIC_SOURCE.id)
+  assert.equal(anthropicCalls.length, 2, '每次设置变更都重新登记当前自定义端点')
+  assert.equal(anthropicCalls[1]?.baseUrl, 'https://relay.example.com')
+})
+
+test('设置变更: 内置端点启停只影响执行过滤, 不注销或重登记内置声明', () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[enabledFieldKey(DEEPSEEK_ANTHROPIC_SOURCE.id)] = false
+  activate(fake.context)
+  const before = fake.registered.length
+  assert.equal(before, 3, '启停开关不影响内置端点注册')
+
+  fake.emitChange({ kind: 'changed' })
+  assert.equal(fake.registered.length, before)
+  assert.deepEqual(fake.unregistered, [])
+})
+
+test('deactivate: 调用 onChange 返回的 disposer, 之后旧回调不再刷新', () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
+  activate(fake.context)
+  assert.equal(fake.changeHandlers.length, 1)
+  const handler = fake.changeHandlers[0]
+  assert.ok(handler !== undefined)
+
+  deactivate()
+  assert.equal(fake.disposedHandlers.length, 1)
+  assert.equal(fake.disposedHandlers[0], handler)
+  assert.equal(fake.changeHandlers.length, 0)
+
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://b.example.com/v1'
+  const before = fake.registered.length
+  handler?.({ kind: 'changed' })
+  assert.equal(fake.registered.length, before, '退订后的旧回调不再登记')
+  assert.deepEqual(fake.unregistered, [])
+})
+
+test('activate: settings.onChange 缺失时不崩, 仍注册内置端点', () => {
+  reset()
+  const fake = createFakeContext()
+  const legacy: PluginContext = {
+    ...fake.context,
+    settings: {
+      register: fake.context.settings.register,
+      values: fake.context.settings.values,
+    },
+  }
+  assert.equal('onChange' in legacy.settings, false)
+  assert.doesNotThrow(() => activate(legacy))
+  assert.deepEqual(
+    fake.registered.map((descriptor) => descriptor.id),
+    ['deepseek-anthropic', 'openai', 'anthropic'],
+  )
+  deactivate()
+})
+
+test('activate: settings.onChange 订阅抛错只写日志, 不拖住端点注册', () => {
+  reset()
+  const fake = createFakeContext()
+  const failing: PluginContext = {
+    ...fake.context,
+    settings: {
+      register: fake.context.settings.register,
+      values: fake.context.settings.values,
+      onChange: () => {
+        throw new Error('subscribe failed')
+      },
+    },
+  }
+  assert.doesNotThrow(() => activate(failing))
+  assert.equal(fake.registered.length, 3)
+  assert.ok(
+    fake.logs.some(
+      (message) => message.includes('订阅设置变更失败') && message.includes('subscribe failed'),
+    ),
+  )
+  deactivate()
+})
+
+test('设置变更回调: registerSource 抛错只写日志, 不向宿主抛出且下次变更可重试', () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
+  let failRegister = false
+  const guarded: PluginContext = {
+    ...fake.context,
+    provider: {
+      ...fake.context.provider,
+      registerSource: (descriptor) => {
+        if (failRegister && descriptor.id === CUSTOM_OPENAI_SOURCE.id) {
+          throw new Error('register failed')
+        }
+        fake.context.provider.registerSource(descriptor)
+      },
+    },
+  }
+  activate(guarded)
+  assert.equal(customCalls(fake, CUSTOM_OPENAI_SOURCE.id).length, 1)
+
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://b.example.com/v1'
+  failRegister = true
+  assert.doesNotThrow(() => fake.emitChange({ kind: 'changed' }))
+  assert.ok(
+    fake.logs.some(
+      (message) => message.includes('注册被引擎拒绝') && message.includes('register failed'),
+    ),
+  )
+  assert.equal(customCalls(fake, CUSTOM_OPENAI_SOURCE.id).length, 1)
+  assert.deepEqual(fake.unregistered, [])
+
+  failRegister = false
+  fake.emitChange({ kind: 'changed' })
+  const calls = customCalls(fake, CUSTOM_OPENAI_SOURCE.id)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1]?.baseUrl, 'https://b.example.com/v1')
+})
+
+test('设置变更回调: unregisterSource 抛错只写日志, 保留待注销 id 并在下次变更重试', () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
+  let failUnregister = false
+  const guarded: PluginContext = {
+    ...fake.context,
+    provider: {
+      ...fake.context.provider,
+      unregisterSource: (id) => {
+        if (failUnregister) {
+          throw new Error('unregister failed')
+        }
+        fake.context.provider.unregisterSource(id)
+      },
+    },
+  }
+  activate(guarded)
+
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = ''
+  failUnregister = true
+  assert.doesNotThrow(() => fake.emitChange({ kind: 'reset' }))
+  assert.ok(
+    fake.logs.some(
+      (message) => message.includes('注销被引擎拒绝') && message.includes('unregister failed'),
+    ),
+  )
+  assert.deepEqual(fake.unregistered, [])
+
+  failUnregister = false
+  fake.emitChange({ kind: 'reset' })
+  assert.deepEqual(fake.unregistered, [CUSTOM_OPENAI_SOURCE.id])
+  fake.emitChange({ kind: 'reset' })
+  assert.deepEqual(fake.unregistered, [CUSTOM_OPENAI_SOURCE.id], '重试成功后集合已清理')
+})
+
+test('设置变更回调: 设置读取失败只写日志并保留现有声明, 恢复后继续同步', () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
+  let failReads = false
+  const guarded: PluginContext = {
+    ...fake.context,
+    settings: {
+      ...fake.context.settings,
+      values: () => {
+        if (failReads) {
+          throw new Error('values failed')
+        }
+        return fake.context.settings.values()
+      },
+    },
+  }
+  activate(guarded)
+  assert.equal(customCalls(fake, CUSTOM_OPENAI_SOURCE.id).length, 1)
+
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = ''
+  failReads = true
+  assert.doesNotThrow(() => fake.emitChange({ kind: 'reset' }))
+  assert.deepEqual(fake.unregistered, [], '读不到设置不代表用户清空了配置')
+  assert.ok(fake.logs.some((message) => message.includes('读取设置失败')))
+
+  failReads = false
+  fake.emitChange({ kind: 'reset' })
+  assert.deepEqual(fake.unregistered, [CUSTOM_OPENAI_SOURCE.id])
 })
