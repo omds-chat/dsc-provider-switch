@@ -1,6 +1,6 @@
 # 供应端点注册与调用封装设计
 
-> 状态:内置端点、注册、运行时校验、两条封装与设置表面(settings:surface)已落地;端点选择语义、设置值变更推送与编辑后的重新注册时机仍是缺口,见第六节缺口清单。
+> 状态:内置端点、注册、运行时校验、两条封装与设置表面(settings:surface)已落地;宿主执行层已按 `format` 分派 `anthropic-messages` 与 `openai-chat`,两种格式的 `text.generate` 与 `models.list` 均已接通,`openai-chat` 的当前限制见 2.3 与第六节;端点选择语义、设置值变更推送与编辑后的重新注册时机仍是缺口,见第六节缺口清单。
 > 本文记录机制与取舍理由;描述文件的结构口径见 [../spec.md](../spec.md),规范与 Schema 见 [../../specs/README.md](../../specs/README.md);三者冲突时以实现为准并当轮对齐。
 
 ## 一、定位与边界
@@ -33,7 +33,7 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 
 任务给过两个候选:按调查保留 `deepseek-compatible`,或改用 `anthropic-compatible` 端点形态。取后者,理由三条:
 
-1. **执行侧只认两种协议格式。** 引擎内核的供应端点执行层本版只实现 `anthropic-messages` 与 `openai-chat` 两条线路(DeepSeek-Chat-Enhanced 的 `src/components/dsc-core/source-catalog.ts` 的 `SOURCE_FORMATS`),且请求组装与流式解析只有 Anthropic 形态一条实现(`src/components/dsc-core/sources.ts` 的 `assembleTextGenerateRequest` 与 `streamMessageAt`)。注册一份 `deepseek-compatible` 描述会被转换成 `openai-chat`,但今天没有对应的执行分支,端点登记了也调不通。
+1. **两种协议格式都已接通,但 `openai-chat` 只覆盖文本对话的通用子集。** 引擎内核的供应端点执行层按 `format` 分派 `anthropic-messages` 与 `openai-chat` 两条线路(DeepSeek-Chat-Enhanced 的 `src/components/dsc-core/source-catalog.ts` 的 `SOURCE_FORMATS`),两者的 `text.generate` 与 `models.list` 均已实现,`openai-chat` 的当前限制见 2.3。注册一份 `deepseek-compatible` 描述会被转换成 `openai-chat`,无法沿用 DeepSeek 在 Anthropic 形态下已经验证的思考、联网搜索与标题生成请求映射,因此内置首选仍取 `anthropic-compatible`。
 2. **Anthropic 形态是宿主已验证的生产路径。** 宿主自己的 API 客户端就是按 Anthropic 兼容形态调 DeepSeek 的:`ANTHROPIC_BASE_URL = ${API_ORIGIN}/anthropic/v1`(`src/services/api/client.ts` 第 15 行),鉴权用 `x-api-key`,且该端点不要求 `anthropic-version` 固定头。模型列表沿用 OpenAI 形态的 `GET /models`,与引擎 `anthropic-messages` 的默认路径表一致。
 3. **方言不消失,只是不作为内置首选。** `deepseek-compatible`(OpenAI 形态加 `reasoning_content` 扩展)保留在 `schemas/examples/deepseek.descriptor.json` 作为方言示例与未来的注册候选;按 docs/spec.md 3.2,同一厂商的两种协议形态是两个来源,因此内置描述用独立 id `deepseek-anthropic`,不与 `deepseek` 复用。
 
@@ -46,6 +46,19 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 | DeepSeek 视觉 | 不声明 | DeepSeek 官方 API 仅文本;宿主的图片能力依赖 Files API,未确认该端点对 DeepSeek 开放 |
 | OpenAI 停止词 | `stop` | 与 `schemas/examples/openai.descriptor.json` 一致 |
 | Anthropic 必填参数 | `requiredParams: [maxTokens]` | Anthropic 协议 `max_tokens` 必填 |
+
+### 2.3 `openai-chat` 执行边界
+
+宿主执行层已按 `format` 接通 `openai-chat` 的 `text.generate` 与 `models.list`(DeepSeek-Chat-Enhanced 的 `src/components/dsc-core/sources.ts` 的 `assembleOpenAIChatRequest`、`generateOpenAIChatTextStream`、`listOpenAIChatModels`);内置 `openai` 端点与自定义 OpenAI 兼容端点都走这条线路。除 `text.generate` 与 `models.list` 外的能力仍未落地,不进本插件的引擎描述清单,引擎执行层也没有对应的执行分支。当前边界:
+
+| 维度 | 当前行为 |
+|:---:|:---|
+| `text.generate` 请求 | POST 流式 Chat Completions,`Authorization: Bearer` 与 JSON;`system` 落成首条 system 消息,`latest_reminder` 落成原位置的独立 user 消息,assistant 文本块拼接为字符串,user 文本块落成多段文本 content;`temperature`、`top_p`、`max_tokens`、`stop` 只在载荷给出时发送 |
+| `text.generate` 回流 | `choices[0].delta.content` 为非空字符串时产出文本;`reasoning_content` 优先、缺失时兼容 `reasoning`,非空时产出思考;`finish_reason` 按 `stop`→`end_turn`、`length`→`max_tokens`、`tool_calls`/`function_call`→`tool_use`、`content_filter`→`refusal` 映射,其余取值与 `null` 为 `null`;收到 `[DONE]` 或流正常结束产出 `end` |
+| `models.list` | GET 模型端点,`Authorization: Bearer`;读取 `data[].id`,只回传字符串 id |
+| 不支持的内容 | 用户内容只接受文本块;`image`/`document` 文件块(`fileId`)按 `unsupported` 拒绝且不发请求 |
+| 不发送或不解析的项 | 不发送 `tools`,不解析 `delta.tool_calls` 增量(`finish_reason` 仍可映射 `tool_use` 停止原因);`thinking`、`search`、`title` 专属请求字段被忽略且不发送;没有 `reasoning_effort` 与 `stream_options`;不产出 `title` 事件 |
+| 验证范围 | 宿主现有 `openai-chat` 用例使用离线 fetch 桩,真实端点端到端未验证 |
 
 ## 三、方言到引擎描述的转换
 
@@ -114,7 +127,7 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 | **编辑后的重新注册时机** | 自定义端点按激活时的设置值注册进引擎注册表;设置页改动后,执行侧(`resolveTargetDescriptor`)立即跟随新值,但注册表里的登记还是激活时的旧值——填了 baseUrl 的自定义端点要等插件重新激活才进注册表,取消填写的自定义端点登记也不会撤销 | 宿主提供重新激活或声明刷新途径;落地后 `registerCustomSources` 可在变更时重跑 |
 | **自定义端点没有密钥字段** | 设置表面只给两个自定义 baseUrl 文本输入,没有对应的 `secret` 字段:用户填了 baseUrl 却无处填 Key,自定义端点执行时必然报 `credential-missing`;内置端点的密钥字段清单按任务口径固定为三条,不擅自扩 | 确认自定义端点的密钥填写口径:补两个 `secret` 字段,或宿主把凭证填写统一收进端点详情页 |
 | 端点选择语义 | 本版引擎取注册表里该能力的第一个端点,插件不能指定端点;多插件同时声明时归属随激活顺序变化,引擎文档已把这列为待决项。本插件的启停过滤只能决定「要不要拒绝」,不能决定「用哪个端点」 | 宿主明确「可选集合按插件限定」还是「由用户指定本次用哪个端点」 |
-| `openai-chat` 执行缺口 | 内核没有 `openai-chat` 的执行分支,内置的 openai 端点与自定义 OpenAI 兼容端点登记后今天调不通;转换层与校验已就绪 | 内核补齐 `openai-chat` 分支前,这两类端点仅作声明占位 |
+| `openai-chat` 剩余限制 | `text.generate` 与 `models.list` 已接通;`text.generate` 只支持文本内容,不支持 `image`/`document` 文件块、`tools` 与 `tool_calls` 增量、`thinking`/`search`/`title` 请求映射,也没有 `reasoning_effort`/`stream_options`;宿主现有用例为离线 fetch 桩,真实端点端到端未验证。详见 2.3 | 按需补齐多模态、工具增量与专属请求字段映射;在真实 OpenAI 兼容端点验证流式 `text.generate` 与 `models.list` |
 | doubao 未内置 | `schemas/examples/doubao.descriptor.json` 已按调研落成方言示例,但豆包的 `reasoning:think` 形态(type-toggle 加 effort-level 并存、responseField)超出本版 Schema 的单分叉表达,未内置注册 | Schema 演进后再评估;见 docs/spec.md 第八节 |
 
 ## 七、与宿主实现的对齐依据
@@ -129,3 +142,4 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 | `settings:surface` 能力与上下文成员 | 引擎 `dsc-plugin-engine/capabilities.ts` 的 'settings:surface' 策略行(登记与读取共用 60 次/10 秒)与 `settings.register` / `settings.values` 的装配;`types.ts` 的 `SettingsCapability` |
 | 设置字段的类型与校验 | 引擎 `dsc-plugin-engine/pluginSettings.ts`:`SettingFieldType` 五类、`SETTING_KEY_PATTERN`、secret 无默认值(default-forbidden)、非 secret 必有 default(invalid-default)、上限 32 字段 / 8 KB |
 | 值的两层语义与 secret 不可见 | `pluginSettings.ts` 的 `pluginSettingValuesForPlugin`:secret 字段对插件完全不返回;`PluginSettingsFacade.values()` 的 `secretConfigured` 只给宿主门面,不进插件上下文 |
+| `openai-chat` 执行与限制 | 引擎 `dsc-core/sources.ts` 的 `assembleOpenAIChatRequest`、`generateOpenAIChatTextStream`、`listOpenAIChatModels`;离线用例 `sources.openai.test.ts` 使用 fetch 桩 |

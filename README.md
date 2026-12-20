@@ -25,7 +25,7 @@ dsc-provider-switch 是一个 dsc 插件,按能力维度为每项模型能力挑
 | 2 | `openai` | `openai-compatible` | `https://api.openai.com/v1` | `/chat/completions` | 5 |
 | 3 | `anthropic` | `anthropic-compatible` | `https://api.anthropic.com` | `/v1/messages` | 7 |
 
-三个端点各自的能力覆盖:
+三个端点各自声明的能力覆盖:
 
 | 能力维度 | deepseek-anthropic | openai | anthropic |
 |:---:|:---:|:---:|:---:|
@@ -37,7 +37,7 @@ dsc-provider-switch 是一个 dsc 插件,按能力维度为每项模型能力挑
 | `tool:web-search` 联网搜索 | 无 | 有,请求侧工具 | 有,服务端工具 |
 | `tool:read-url` 读取网页 | 无 | 无 | 有,服务端工具 |
 
-DeepSeek 为什么取 `anthropic-compatible`、方言到引擎描述的转换规则,见 [docs/design/provider-sources.md](docs/design/provider-sources.md) 第二、三节的对照表;引擎执行层本版只有 `anthropic-messages` 一条线路,openai 端点登记后暂不可调用,见设计文档第六节的缺口清单。
+DeepSeek 为什么取 `anthropic-compatible`、方言到引擎描述的转换规则,见 [docs/design/provider-sources.md](docs/design/provider-sources.md) 第二、三节的对照表。上表是端点描述声明的能力覆盖,引擎执行层只执行 `text.generate` 与 `models.list` 两项,并按 `format` 分派 `anthropic-messages` 与 `openai-chat` 两条线路:`openai-chat` 的 `text.generate` 走流式 Chat Completions(`system` 落成首条 system 消息,messages 按角色转换,`temperature`/`top_p`/`max_tokens`/`stop` 按载荷给出时发送,回流 `delta.content` 文本、`reasoning_content`/`reasoning` 思考并映射 `finish_reason`),`models.list` 走 GET 模型端点(内置 `openai` 为 `/v1/models`)与 Bearer 鉴权。当前限制:`openai-chat` 不支持 `image`/`document` 文件块(`fileId`,按 `unsupported` 拒绝),不发送 `tools` 也不解析 `tool_calls` 增量,`thinking`/`search`/`title` 专属请求字段被忽略且不发送,没有 `reasoning_effort` 与 `stream_options`。宿主现有用例为离线 fetch 桩,真实端点端到端未验证;其余限制与缺口见设计文档 2.3 与第六节。
 
 ## 使用方式
 

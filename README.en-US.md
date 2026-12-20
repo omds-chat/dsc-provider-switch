@@ -25,7 +25,7 @@ The three built-in descriptors are ordered by priority, and the order is the reg
 | 2 | `openai` | `openai-compatible` | `https://api.openai.com/v1` | `/chat/completions` | 5 |
 | 3 | `anthropic` | `anthropic-compatible` | `https://api.anthropic.com` | `/v1/messages` | 7 |
 
-Capability coverage of the three endpoints:
+Capability coverage declared by the three endpoints:
 
 | Capability | deepseek-anthropic | openai | anthropic |
 |:---:|:---:|:---:|:---:|
@@ -37,7 +37,7 @@ Capability coverage of the three endpoints:
 | `tool:web-search` web search | no | yes, request-side tool | yes, server tool |
 | `tool:read-url` URL reading | no | no | yes, server tool |
 
-Why DeepSeek uses the `anthropic-compatible` dialect and how dialects map to engine descriptors are covered by the comparison tables in sections 2 and 3 of [docs/design/provider-sources.md](docs/design/provider-sources.md) (Chinese); the engine execution layer only implements the `anthropic-messages` route in this version, so the openai endpoint is registered but not yet callable — see the gap list in section 6 of the design document.
+Sections 2 and 3 of [docs/design/provider-sources.md](docs/design/provider-sources.md) (Chinese) explain why DeepSeek uses the `anthropic-compatible` dialect and how dialects map to engine descriptors. The table above lists the capability coverage declared by the endpoint descriptors; the engine execution layer executes only `text.generate` and `models.list`, dispatching by `format` between the `anthropic-messages` and `openai-chat` routes. For `openai-chat`, `text.generate` uses streaming Chat Completions (`system` becomes the first system message, messages are converted by role, `temperature`/`top_p`/`max_tokens`/`stop` are sent only when given, and the stream returns `delta.content` as text and `reasoning_content`/`reasoning` as thinking with `finish_reason` mapped), while `models.list` uses GET on the models endpoint (the built-in `openai` endpoint uses `/v1/models`) with Bearer authentication. Current limitations: `openai-chat` does not support `image`/`document` file blocks (`fileId`, rejected as `unsupported`), does not send `tools` or parse incremental `tool_calls`, ignores and does not send provider-specific `thinking`/`search`/`title` request fields, and has no `reasoning_effort` or `stream_options`. The host's current coverage uses offline fetch stubs, so real-endpoint end-to-end behavior is not verified; see sections 2.3 and 6 of the design document for the remaining limitations and gaps.
 
 ## Usage
 

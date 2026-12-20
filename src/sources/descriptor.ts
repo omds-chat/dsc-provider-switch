@@ -130,10 +130,13 @@ export interface SourceDescriptor {
  * DeepSeek 的 Anthropic 形态端点。
  *
  * 方言取 anthropic-compatible 而不是 deepseek-compatible,理由见
- * docs/design/provider-sources.md 第二节:引擎执行层本版只实现
- * anthropic-messages 一条流式线路,且 DeepSeek 官方 Anthropic 兼容端点
- * 是宿主既有发送路径已经验证的形态;deepseek-compatible(OpenAI 形态)
- * 保留在 schemas/examples/deepseek.descriptor.json 作为方言示例。
+ * docs/design/provider-sources.md 第二节:引擎执行层已按 format 分派
+ * anthropic-messages 与 openai-chat 两条线路,但 openai-chat 只覆盖文本
+ * 对话的通用子集(不支持 image/document 文件块、tool_calls 增量、
+ * thinking/search/title 请求映射与 reasoning_effort/stream_options),且
+ * DeepSeek 官方 Anthropic 兼容端点是宿主既有发送路径已经验证的形态;
+ * deepseek-compatible(OpenAI 形态)保留在
+ * schemas/examples/deepseek.descriptor.json 作为方言示例。
  *
  * 鉴权用 x-api-key(该端点同时接受 Authorization: Bearer,取引擎既有路径
  * 的写法);对话路径 /anthropic/v1/messages;模型列表沿用 OpenAI 形态的
