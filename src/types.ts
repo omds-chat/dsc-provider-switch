@@ -10,7 +10,7 @@
 
 /* ---------- 清单 ---------- */
 
-/** 清单中的能力名,取值来自引擎的能力表;provider:run 与 settings:surface 已在引擎实现,上游 Schema 枚举待同步 */
+/** 清单中的能力名,取值来自引擎的能力表;provider:run、settings:locale 与 settings:surface 已在引擎实现 */
 export type DscCapability =
   | 'sessions:list'
   | 'sessions:read'
@@ -166,6 +166,9 @@ export interface PluginProviderApi {
 
 /* ---------- 设置表面(settings:surface) ---------- */
 
+/** 宿主设置语言;用于插件直给设置字段标签的选词 */
+export type SettingsLocale = 'zh-CN' | 'en-US'
+
 /** 设置字段的类型;控件形态由宿主按类型渲染,插件只交描述、不交控件 */
 export type SettingFieldType = 'switch' | 'select' | 'number' | 'text' | 'secret'
 
@@ -195,7 +198,7 @@ export interface SettingFieldDescriptor {
   /** 字段键,也是设置存储的键;同一份描述内不得重复 */
   readonly key: string
   readonly type: SettingFieldType
-  /** 插件直给的文案(1 到 40 字符);labelKey 走宿主字典,本插件不占用 */
+  /** 插件直给的文案(1 到 40 字符);本插件按宿主语言在登记时选好一种,不占用宿主字典的 labelKey */
   readonly label?: string
   /** 默认值;非 secret 字段必填,secret 字段不得有 */
   readonly default?: SettingValue
@@ -211,26 +214,29 @@ export interface SettingDescriptor {
 }
 
 /**
- * 能力 settings:surface 暴露的上下文成员。
+ * 设置入口:register、values、onChange 来自 settings:surface,locale 来自 settings:locale。
  * register 在激活期登记字段描述,返回释放函数,停用随引擎清理;
  * values 只读自身设置值:用户覆盖值优先,否则默认值,secret 字段不返回任何值
  * (连「是否已配置」也不可见),密钥的存在性由引擎在执行时判定。
  * 写侧不在插件上下文:改动只由用户在宿主设置页保存;onChange 订阅设置变更,返回释放函数,
- * 回调不占限流名额。旧宿主可能不提供该成员,调用前先判断是否存在。
+ * 回调不占限流名额;locale 读取宿主当前语言用于直给标签选词。
+ * 旧宿主可能不提供 onChange 与 locale,调用前先判断是否存在。
  */
 export interface PluginSettingsApi {
   register(descriptor: SettingDescriptor): () => void
   values(): Record<string, SettingValue>
   onChange?(handler: (change: unknown) => void): () => void
+  /** 当前宿主语言;旧宿主可能不提供该成员,调用前先判断是否存在 */
+  locale?(): Promise<SettingsLocale>
 }
 
 /* ---------- 上下文与插件对象 ---------- */
 
 /**
  * 激活时注入的上下文。
- * 本插件申请 provider:source、provider:run 与 settings:surface,
- * 声明 provider 与 settings 两个能力对象;locale 走 settings:locale,
- * 本插件未申请,不声明该成员。
+ * 本插件申请 provider:source、provider:run、settings:locale 与 settings:surface,
+ * 声明 provider 与 settings 两个能力对象;settings.locale 在旧宿主上可能缺失,
+ * 激活时据此选择设置字段标签的语言,缺失或读取失败回退 zh-CN。
  */
 export interface PluginContext {
   /** 当前插件 id,与清单一致 */

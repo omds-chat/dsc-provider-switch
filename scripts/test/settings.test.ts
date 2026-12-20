@@ -1,6 +1,6 @@
 /**
  * 设置表面与启停过滤的内存夹具测试:不联网、不依赖宿主。
- * 覆盖四块:设置表面登记(字段清单与类型)、自定义端点注册(baseUrl 实例化)、
+ * 覆盖四块:设置表面登记(字段清单、类型与按宿主语言选词)、自定义端点注册(baseUrl 实例化)、
  * 启停过滤(run 前按 settings.values() 过滤)与无 Key 判定
  * (credential-missing 由引擎执行时给出,插件侧原样上抛)。
  * 宿主侧的表单渲染、值写入与凭证库不在本仓库的测试范围,由宿主仓库覆盖。
@@ -14,6 +14,7 @@ import {
   BUILTIN_SOURCES,
   CUSTOM_ANTHROPIC_SOURCE,
   CUSTOM_OPENAI_SOURCE,
+  createSettingsDescriptor,
   DEEPSEEK_ANTHROPIC_SOURCE,
   deactivate,
   enabledFieldKey,
@@ -34,6 +35,7 @@ import type {
   ProviderRunOptions,
   ProviderRunResult,
   SettingDescriptor,
+  SettingsLocale,
   SourceDescriptor,
 } from '../../src/types.ts'
 
@@ -165,15 +167,170 @@ const credentialMissingError = (): Error =>
     capability: 'text.generate',
   })
 
+/* ---------- 设置标签与字段规则 ---------- */
+
+const EXPECTED_ZH_LABELS: Record<string, string> = {
+  'deepseek-anthropic-enabled': '启用 DeepSeek 官方(Anthropic 形态)',
+  'deepseek-anthropic-api-key': 'DeepSeek API Key(Anthropic 形态)',
+  'openai-enabled': '启用 OpenAI 官方',
+  'openai-api-key': 'OpenAI API Key',
+  'anthropic-enabled': '启用 Anthropic 官方',
+  'anthropic-api-key': 'Anthropic API Key',
+  [CUSTOM_OPENAI_URL_FIELD_KEY]: '自定义 OpenAI 兼容端点 baseUrl(留空不注册)',
+  'custom-openai-api-key': '自定义 OpenAI 兼容端点 API Key',
+  [CUSTOM_ANTHROPIC_URL_FIELD_KEY]: '自定义 Anthropic 兼容端点 baseUrl(留空不注册)',
+  'custom-anthropic-api-key': '自定义 Anthropic 兼容端点 API Key',
+}
+
+const EXPECTED_EN_LABELS: Record<string, string> = {
+  'deepseek-anthropic-enabled': 'Enable DeepSeek',
+  'deepseek-anthropic-api-key': 'DeepSeek API Key (Anthropic format)',
+  'openai-enabled': 'Enable OpenAI',
+  'openai-api-key': 'OpenAI API Key',
+  'anthropic-enabled': 'Enable Anthropic',
+  'anthropic-api-key': 'Anthropic API Key',
+  [CUSTOM_OPENAI_URL_FIELD_KEY]: 'Custom OpenAI-compatible baseUrl',
+  'custom-openai-api-key': 'Custom OpenAI-compatible API Key',
+  [CUSTOM_ANTHROPIC_URL_FIELD_KEY]: 'Custom Anthropic-compatible baseUrl',
+  'custom-anthropic-api-key': 'Custom Anthropic-compatible API Key',
+}
+
+const labelsOf = (locale: SettingsLocale): Record<string, string | undefined> =>
+  Object.fromEntries(
+    createSettingsDescriptor(locale).fields.map((field) => [field.key, field.label]),
+  ) as Record<string, string | undefined>
+
+/** 按运行时规范 5.9 的字段规则检查一份设置描述;返回问题清单,空数组即全部通过 */
+const checkSettingDescriptor = (descriptor: SettingDescriptor): string[] => {
+  const problems: string[] = []
+  const bytes = new TextEncoder().encode(JSON.stringify(descriptor)).byteLength
+  if (descriptor.fields.length > 32) problems.push('字段数超过 32')
+  if (bytes > 8 * 1024) problems.push('描述序列化后超过 8KB: ' + String(bytes))
+  const seen = new Set<string>()
+  for (const field of descriptor.fields) {
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(field.key)) problems.push('非法 key: ' + field.key)
+    if (seen.has(field.key)) problems.push('重复 key: ' + field.key)
+    seen.add(field.key)
+    if (!['switch', 'select', 'number', 'text', 'secret'].includes(field.type)) {
+      problems.push('未知字段类型: ' + field.type)
+    }
+    const labelLength = field.label === undefined ? 0 : [...field.label].length
+    if (labelLength < 1 || labelLength > 40) {
+      problems.push('标签须为 1 到 40 字符(' + String(labelLength) + '): ' + field.key)
+    }
+    if (field.type === 'secret') {
+      if (field.default !== undefined) problems.push('secret 不得有默认值: ' + field.key)
+      if (field.sourceCredential === undefined) problems.push('secret 缺 sourceCredential: ' + field.key)
+    } else {
+      if (field.default === undefined) problems.push('非 secret 缺默认值: ' + field.key)
+      if (field.sourceCredential !== undefined) problems.push('非 secret 不得带 sourceCredential: ' + field.key)
+      if (field.type === 'switch' && typeof field.default !== 'boolean') {
+        problems.push('switch 默认值须为布尔: ' + field.key)
+      }
+      if (field.type === 'text' && typeof field.default !== 'string') {
+        problems.push('text 默认值须为字符串: ' + field.key)
+      }
+    }
+    if (field.type === 'text' && typeof field.default === 'string' && field.maxLength !== undefined) {
+      if (field.default.length > field.maxLength) problems.push('默认值超过 maxLength: ' + field.key)
+    }
+  }
+  return problems
+}
+
 /* ---------- 1. 设置表面登记 ---------- */
 
-test('activate: 先注册内置端点,再登记设置表面', () => {
+test('activate: 先注册内置端点,再登记设置表面', async () => {
   reset()
   const fake = createFakeContext()
-  activate(fake.context)
+  await activate(fake.context)
   assert.equal(fake.registered.length, 3)
   assert.ok(fake.registeredSettingDescriptor !== null)
   assert.ok(fake.logs.some((message) => message.includes('已登记设置表面')))
+})
+
+test('activate: settings.locale 返回 en-US 时按英文描述登记设置表面', async () => {
+  reset()
+  const fake = createFakeContext()
+  const localized: PluginContext = {
+    ...fake.context,
+    settings: { ...fake.context.settings, locale: async () => 'en-US' },
+  }
+  await activate(localized)
+  const descriptor = fake.registeredSettingDescriptor
+  assert.ok(descriptor !== null)
+  assert.deepEqual(descriptor, createSettingsDescriptor('en-US'))
+  const labels = new Map(descriptor.fields.map((field) => [field.key, field.label]))
+  assert.equal(labels.get('deepseek-anthropic-enabled'), 'Enable DeepSeek')
+  assert.equal(labels.get('deepseek-anthropic-api-key'), 'DeepSeek API Key (Anthropic format)')
+  assert.equal(labels.get(CUSTOM_OPENAI_URL_FIELD_KEY), 'Custom OpenAI-compatible baseUrl')
+  assert.equal(fake.registered.length, 3, '英文界面下内置端点照常注册')
+  assert.equal(fake.changeHandlers.length, 1, '英文界面下设置变更订阅照常建立')
+  assert.ok(fake.logs.some((message) => message.includes('已登记设置表面') && message.includes('en-US')))
+})
+
+test('activate: settings.locale 返回 zh-CN 时按中文描述登记设置表面', async () => {
+  reset()
+  const fake = createFakeContext()
+  const localized: PluginContext = {
+    ...fake.context,
+    settings: { ...fake.context.settings, locale: async () => 'zh-CN' },
+  }
+  await activate(localized)
+  assert.deepEqual(fake.registeredSettingDescriptor, SETTING_DESCRIPTOR)
+  const labels = new Map(SETTING_DESCRIPTOR.fields.map((field) => [field.key, field.label]))
+  assert.equal(labels.get('deepseek-anthropic-enabled'), '启用 DeepSeek 官方(Anthropic 形态)')
+  assert.equal(labels.get(CUSTOM_ANTHROPIC_URL_FIELD_KEY), '自定义 Anthropic 兼容端点 baseUrl(留空不注册)')
+})
+
+test('activate: settings.locale 缺失时只写日志并回退中文描述', async () => {
+  reset()
+  const fake = createFakeContext()
+  assert.equal('locale' in fake.context.settings, false)
+  await activate(fake.context)
+  assert.deepEqual(fake.registeredSettingDescriptor, SETTING_DESCRIPTOR)
+  assert.equal(fake.registered.length, 3)
+  assert.ok(
+    fake.logs.some(
+      (message) => message.includes('未提供 settings.locale') && message.includes('回退 zh-CN'),
+    ),
+  )
+})
+
+test('activate: settings.locale 返回非 en-US 的语言值时回退中文描述', async () => {
+  reset()
+  const fake = createFakeContext()
+  const localized: PluginContext = {
+    ...fake.context,
+    settings: { ...fake.context.settings, locale: async () => 'fr-FR' as SettingsLocale },
+  }
+  await activate(localized)
+  assert.deepEqual(fake.registeredSettingDescriptor, SETTING_DESCRIPTOR)
+})
+
+test('activate: settings.locale 抛错时回退中文描述且仍完成其余注册', async () => {
+  reset()
+  const fake = createFakeContext()
+  fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://gw.example.com/v1'
+  const localized: PluginContext = {
+    ...fake.context,
+    settings: {
+      ...fake.context.settings,
+      locale: async () => {
+        throw new Error('locale failed')
+      },
+    },
+  }
+  await assert.doesNotReject(() => activate(localized))
+  assert.deepEqual(fake.registeredSettingDescriptor, SETTING_DESCRIPTOR)
+  assert.equal(fake.registered.length, 4, '三个内置端点与一个自定义端点都照常注册')
+  assert.equal(fake.changeHandlers.length, 1, '设置变更订阅照常建立')
+  assert.ok(
+    fake.logs.some(
+      (message) =>
+        message.includes('读取宿主语言失败') && message.includes('locale failed') && message.includes('回退 zh-CN'),
+    ),
+  )
 })
 
 test('SETTING_DESCRIPTOR: 每个内置端点一个启用开关与一个 API Key 字段', () => {
@@ -276,7 +433,44 @@ test('SETTING_DESCRIPTOR: 10 个字段, 5 个 secret 都有合法映射, 描述�
   }
 })
 
-test('settings.register 被引擎拒绝时只写日志,不拖住端点注册', () => {
+test('createSettingsDescriptor: zh-CN 保留原中文标签, SETTING_DESCRIPTOR 即其兼容快照', () => {
+  const zh = createSettingsDescriptor('zh-CN')
+  assert.deepEqual(zh, SETTING_DESCRIPTOR)
+  assert.deepEqual(labelsOf('zh-CN'), EXPECTED_ZH_LABELS)
+  assert.equal(zh.fields.length, 10)
+})
+
+test('createSettingsDescriptor: en-US 为 10 个字段生成英文标签且不含中文', () => {
+  const en = createSettingsDescriptor('en-US')
+  assert.equal(en.fields.length, 10)
+  assert.deepEqual(labelsOf('en-US'), EXPECTED_EN_LABELS)
+  for (const field of en.fields) {
+    const label = field.label
+    assert.ok(label !== undefined, '英文标签不得缺失: ' + field.key)
+    assert.match(label, /^[\x20-\x7E]+$/, '英文标签只使用可直接显示的 ASCII: ' + field.key)
+    assert.ok(!/[\u3400-\u9fff]/.test(label), '英文标签不得含中文: ' + field.key)
+    assert.ok([...label].length >= 1 && [...label].length <= 40, '英文标签须为 1 到 40 字符: ' + field.key)
+  }
+})
+
+test('createSettingsDescriptor: 中英描述的字段结构、默认值与 sourceCredential 完全一致且通过字段规则', () => {
+  const zh = createSettingsDescriptor('zh-CN')
+  const en = createSettingsDescriptor('en-US')
+  const withoutLabels = (fields: readonly SettingDescriptor['fields'][number][]) =>
+    fields.map((field) => ({ ...field, label: '' }))
+  assert.deepEqual(withoutLabels(en.fields), withoutLabels(zh.fields))
+  assert.deepEqual(en.fields.map((field) => field.key), zh.fields.map((field) => field.key))
+  assert.deepEqual(checkSettingDescriptor(zh), [])
+  assert.deepEqual(checkSettingDescriptor(en), [])
+  assert.ok(
+    checkSettingDescriptor({
+      fields: [{ key: 'Bad Key', type: 'secret', label: '', default: 'not-allowed' }],
+    }).length >= 3,
+    '字段规则检查本身应能发现非法 key、空标签与 secret 默认值',
+  )
+})
+
+test('settings.register 被引擎拒绝时只写日志,不拖住端点注册', async () => {
   reset()
   const fake = createFakeContext()
   const throwing: PluginContext = {
@@ -288,26 +482,26 @@ test('settings.register 被引擎拒绝时只写日志,不拖住端点注册', (
       values: () => ({})
     },
   }
-  activate(throwing)
+  await activate(throwing)
   assert.equal(fake.registered.length, 3, '设置表面挂不上不拖住端点注册')
   assert.ok(fake.logs.some((message) => message.includes('设置表面登记被引擎拒绝')))
 })
 
 /* ---------- 2. 自定义端点注册 ---------- */
 
-test('activate: 自定义 baseUrl 留空不注册自定义端点', () => {
+test('activate: 自定义 baseUrl 留空不注册自定义端点', async () => {
   reset()
   const fake = createFakeContext()
-  activate(fake.context)
+  await activate(fake.context)
   assert.deepEqual(fake.registered.map((descriptor) => descriptor.id), ['deepseek-anthropic', 'openai', 'anthropic'])
 })
 
-test('activate: 填了合法 baseUrl 时注册两个自定义端点', () => {
+test('activate: 填了合法 baseUrl 时注册两个自定义端点', async () => {
   reset()
   const fake = createFakeContext()
   fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://gw.example.com/v1'
   fake.settingValues[CUSTOM_ANTHROPIC_URL_FIELD_KEY] = 'https://relay.example.com'
-  activate(fake.context)
+  await activate(fake.context)
   const ids = fake.registered.map((descriptor) => descriptor.id)
   assert.deepEqual(ids, ['deepseek-anthropic', 'openai', 'anthropic', 'custom-openai', 'custom-anthropic'])
   const customOpenai = fake.registered[3]
@@ -320,12 +514,12 @@ test('activate: 填了合法 baseUrl 时注册两个自定义端点', () => {
   assert.equal(customAnthropic.format, 'anthropic-messages')
 })
 
-test('activate: 非法 baseUrl 不注册,只跳过', () => {
+test('activate: 非法 baseUrl 不注册,只跳过', async () => {
   reset()
   const fake = createFakeContext()
   fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'ftp://gw.example.com'
   fake.settingValues[CUSTOM_ANTHROPIC_URL_FIELD_KEY] = '   '
-  activate(fake.context)
+  await activate(fake.context)
   const ids = fake.registered.map((descriptor) => descriptor.id)
   assert.deepEqual(ids, ['deepseek-anthropic', 'openai', 'anthropic'])
 })
@@ -599,11 +793,11 @@ test('凭据形态只进描述不进设置:secret 值不被任何读取路径带
 const customCalls = (fake: FakeContext, id: string): EngineSourceDescriptor[] =>
   fake.registered.filter((descriptor) => descriptor.id === id)
 
-test('设置变更: 自定义 baseUrl 从 A 改 B 后重新登记新描述且不注销', () => {
+test('设置变更: 自定义 baseUrl 从 A 改 B 后重新登记新描述且不注销', async () => {
   reset()
   const fake = createFakeContext()
   fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
-  activate(fake.context)
+  await activate(fake.context)
   assert.equal(fake.changeHandlers.length, 1, '激活时订阅设置变更')
   assert.equal(customCalls(fake, CUSTOM_OPENAI_SOURCE.id).length, 1)
 
@@ -623,11 +817,11 @@ test('设置变更: 自定义 baseUrl 从 A 改 B 后重新登记新描述且不
   )
 })
 
-test('设置变更: 清空 baseUrl 后注销对应 custom id, 重复变更不重复注销', () => {
+test('设置变更: 清空 baseUrl 后注销对应 custom id, 重复变更不重复注销', async () => {
   reset()
   const fake = createFakeContext()
   fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
-  activate(fake.context)
+  await activate(fake.context)
 
   fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = ''
   fake.emitChange({ kind: 'reset' })
@@ -639,10 +833,10 @@ test('设置变更: 清空 baseUrl 后注销对应 custom id, 重复变更不重
   assert.deepEqual(fake.unregistered, [CUSTOM_OPENAI_SOURCE.id], '集合已清理, 不重复注销')
 })
 
-test('设置变更: 新增 baseUrl 后注册自定义端点', () => {
+test('设置变更: 新增 baseUrl 后注册自定义端点', async () => {
   reset()
   const fake = createFakeContext()
-  activate(fake.context)
+  await activate(fake.context)
   assert.equal(customCalls(fake, CUSTOM_ANTHROPIC_SOURCE.id).length, 0)
 
   fake.settingValues[CUSTOM_ANTHROPIC_URL_FIELD_KEY] = 'https://relay.example.com'
@@ -654,12 +848,12 @@ test('设置变更: 新增 baseUrl 后注册自定义端点', () => {
   assert.deepEqual(fake.unregistered, [])
 })
 
-test('设置变更: 只清空一个自定义端点时另一个保持登记且不注销', () => {
+test('设置变更: 只清空一个自定义端点时另一个保持登记且不注销', async () => {
   reset()
   const fake = createFakeContext()
   fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://gw.example.com/v1'
   fake.settingValues[CUSTOM_ANTHROPIC_URL_FIELD_KEY] = 'https://relay.example.com'
-  activate(fake.context)
+  await activate(fake.context)
   assert.equal(customCalls(fake, CUSTOM_OPENAI_SOURCE.id).length, 1)
   assert.equal(customCalls(fake, CUSTOM_ANTHROPIC_SOURCE.id).length, 1)
 
@@ -671,11 +865,11 @@ test('设置变更: 只清空一个自定义端点时另一个保持登记且不
   assert.equal(anthropicCalls[1]?.baseUrl, 'https://relay.example.com')
 })
 
-test('设置变更: 内置端点启停只影响执行过滤, 不注销或重登记内置声明', () => {
+test('设置变更: 内置端点启停只影响执行过滤, 不注销或重登记内置声明', async () => {
   reset()
   const fake = createFakeContext()
   fake.settingValues[enabledFieldKey(DEEPSEEK_ANTHROPIC_SOURCE.id)] = false
-  activate(fake.context)
+  await activate(fake.context)
   const before = fake.registered.length
   assert.equal(before, 3, '启停开关不影响内置端点注册')
 
@@ -684,11 +878,11 @@ test('设置变更: 内置端点启停只影响执行过滤, 不注销或重登�
   assert.deepEqual(fake.unregistered, [])
 })
 
-test('deactivate: 调用 onChange 返回的 disposer, 之后旧回调不再刷新', () => {
+test('deactivate: 调用 onChange 返回的 disposer, 之后旧回调不再刷新', async () => {
   reset()
   const fake = createFakeContext()
   fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
-  activate(fake.context)
+  await activate(fake.context)
   assert.equal(fake.changeHandlers.length, 1)
   const handler = fake.changeHandlers[0]
   assert.ok(handler !== undefined)
@@ -705,7 +899,7 @@ test('deactivate: 调用 onChange 返回的 disposer, 之后旧回调不再刷�
   assert.deepEqual(fake.unregistered, [])
 })
 
-test('activate: settings.onChange 缺失时不崩, 仍注册内置端点', () => {
+test('activate: settings.onChange 缺失时不崩, 仍注册内置端点', async () => {
   reset()
   const fake = createFakeContext()
   const legacy: PluginContext = {
@@ -716,7 +910,7 @@ test('activate: settings.onChange 缺失时不崩, 仍注册内置端点', () =>
     },
   }
   assert.equal('onChange' in legacy.settings, false)
-  assert.doesNotThrow(() => activate(legacy))
+  await assert.doesNotReject(() => activate(legacy))
   assert.deepEqual(
     fake.registered.map((descriptor) => descriptor.id),
     ['deepseek-anthropic', 'openai', 'anthropic'],
@@ -724,7 +918,7 @@ test('activate: settings.onChange 缺失时不崩, 仍注册内置端点', () =>
   deactivate()
 })
 
-test('activate: settings.onChange 订阅抛错只写日志, 不拖住端点注册', () => {
+test('activate: settings.onChange 订阅抛错只写日志, 不拖住端点注册', async () => {
   reset()
   const fake = createFakeContext()
   const failing: PluginContext = {
@@ -737,7 +931,7 @@ test('activate: settings.onChange 订阅抛错只写日志, 不拖住端点注�
       },
     },
   }
-  assert.doesNotThrow(() => activate(failing))
+  await assert.doesNotReject(() => activate(failing))
   assert.equal(fake.registered.length, 3)
   assert.ok(
     fake.logs.some(
@@ -747,7 +941,7 @@ test('activate: settings.onChange 订阅抛错只写日志, 不拖住端点注�
   deactivate()
 })
 
-test('设置变更回调: registerSource 抛错只写日志, 不向宿主抛出且下次变更可重试', () => {
+test('设置变更回调: registerSource 抛错只写日志, 不向宿主抛出且下次变更可重试', async () => {
   reset()
   const fake = createFakeContext()
   fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
@@ -764,7 +958,7 @@ test('设置变更回调: registerSource 抛错只写日志, 不向宿主抛出�
       },
     },
   }
-  activate(guarded)
+  await activate(guarded)
   assert.equal(customCalls(fake, CUSTOM_OPENAI_SOURCE.id).length, 1)
 
   fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://b.example.com/v1'
@@ -785,7 +979,7 @@ test('设置变更回调: registerSource 抛错只写日志, 不向宿主抛出�
   assert.equal(calls[1]?.baseUrl, 'https://b.example.com/v1')
 })
 
-test('设置变更回调: unregisterSource 抛错只写日志, 保留待注销 id 并在下次变更重试', () => {
+test('设置变更回调: unregisterSource 抛错只写日志, 保留待注销 id 并在下次变更重试', async () => {
   reset()
   const fake = createFakeContext()
   fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
@@ -802,7 +996,7 @@ test('设置变更回调: unregisterSource 抛错只写日志, 保留待注销 i
       },
     },
   }
-  activate(guarded)
+  await activate(guarded)
 
   fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = ''
   failUnregister = true
@@ -821,7 +1015,7 @@ test('设置变更回调: unregisterSource 抛错只写日志, 保留待注销 i
   assert.deepEqual(fake.unregistered, [CUSTOM_OPENAI_SOURCE.id], '重试成功后集合已清理')
 })
 
-test('设置变更回调: 设置读取失败只写日志并保留现有声明, 恢复后继续同步', () => {
+test('设置变更回调: 设置读取失败只写日志并保留现有声明, 恢复后继续同步', async () => {
   reset()
   const fake = createFakeContext()
   fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = 'https://a.example.com/v1'
@@ -838,7 +1032,7 @@ test('设置变更回调: 设置读取失败只写日志并保留现有声明, �
       },
     },
   }
-  activate(guarded)
+  await activate(guarded)
   assert.equal(customCalls(fake, CUSTOM_OPENAI_SOURCE.id).length, 1)
 
   fake.settingValues[CUSTOM_OPENAI_URL_FIELD_KEY] = ''

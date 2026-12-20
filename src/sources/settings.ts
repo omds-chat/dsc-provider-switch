@@ -8,6 +8,7 @@
  * 抛 PluginProviderRunError 的 credential-missing,两条封装原样上抛。
  * 宿主提供 settings.onChange:激活时订阅设置变更,回调里重读自定义端点并同步声明;
  * 两条封装仍在每次 run 前重新读一遍 values() 做启停过滤,不依赖回调送达,也不缓存启停状态。
+ * 清单同时申请 settings:locale:激活时读取宿主当前语言,从同一份中英标签表生成字段描述。
  */
 
 import {
@@ -27,6 +28,7 @@ import type {
   SettingFieldDescriptor,
   SettingSourceCredential,
   SettingValue,
+  SettingsLocale,
 } from '../types.js'
 
 /** 内置端点的启用开关字段键:<端点 id>-enabled */
@@ -41,86 +43,175 @@ export const CUSTOM_OPENAI_URL_FIELD_KEY = 'custom-openai-base-url'
 /** 自定义 Anthropic 兼容端点的 baseUrl 字段键;留空即不注册该端点 */
 export const CUSTOM_ANTHROPIC_URL_FIELD_KEY = 'custom-anthropic-base-url'
 
-const switchField = (descriptor: SourceDescriptor): SettingFieldDescriptor => ({
+/** 单个设置字段的双语标签 */
+interface SettingLabelPair {
+  readonly 'zh-CN': string
+  readonly 'en-US': string
+}
+
+/**
+ * 10 个设置字段的中英标签表;键与字段 key 一一对应,两种语言成对维护。
+ * label 限 1 到 40 字符,英文标签也按此上限取简短写法;
+ * 自定义 baseUrl 留空即不注册的说明见字段默认值与 docs/design/provider-sources.md。
+ */
+const SETTING_LABELS: Readonly<Record<string, SettingLabelPair>> = {
+  [enabledFieldKey(DEEPSEEK_ANTHROPIC_SOURCE.id)]: {
+    'zh-CN': '启用 DeepSeek 官方(Anthropic 形态)',
+    'en-US': 'Enable DeepSeek',
+  },
+  [apiKeyFieldKey(DEEPSEEK_ANTHROPIC_SOURCE.id)]: {
+    'zh-CN': 'DeepSeek API Key(Anthropic 形态)',
+    'en-US': 'DeepSeek API Key (Anthropic format)',
+  },
+  [enabledFieldKey(OPENAI_SOURCE.id)]: {
+    'zh-CN': '启用 OpenAI 官方',
+    'en-US': 'Enable OpenAI',
+  },
+  [apiKeyFieldKey(OPENAI_SOURCE.id)]: {
+    'zh-CN': 'OpenAI API Key',
+    'en-US': 'OpenAI API Key',
+  },
+  [enabledFieldKey(ANTHROPIC_SOURCE.id)]: {
+    'zh-CN': '启用 Anthropic 官方',
+    'en-US': 'Enable Anthropic',
+  },
+  [apiKeyFieldKey(ANTHROPIC_SOURCE.id)]: {
+    'zh-CN': 'Anthropic API Key',
+    'en-US': 'Anthropic API Key',
+  },
+  [CUSTOM_OPENAI_URL_FIELD_KEY]: {
+    'zh-CN': '自定义 OpenAI 兼容端点 baseUrl(留空不注册)',
+    'en-US': 'Custom OpenAI-compatible baseUrl',
+  },
+  [apiKeyFieldKey(CUSTOM_OPENAI_SOURCE.id)]: {
+    'zh-CN': '自定义 OpenAI 兼容端点 API Key',
+    'en-US': 'Custom OpenAI-compatible API Key',
+  },
+  [CUSTOM_ANTHROPIC_URL_FIELD_KEY]: {
+    'zh-CN': '自定义 Anthropic 兼容端点 baseUrl(留空不注册)',
+    'en-US': 'Custom Anthropic-compatible baseUrl',
+  },
+  [apiKeyFieldKey(CUSTOM_ANTHROPIC_SOURCE.id)]: {
+    'zh-CN': '自定义 Anthropic 兼容端点 API Key',
+    'en-US': 'Custom Anthropic-compatible API Key',
+  },
+}
+
+const labelOf = (key: string, locale: SettingsLocale): string => {
+  const labels = SETTING_LABELS[key]
+  if (labels === undefined) {
+    throw new Error('dsc-provider-switch: 设置字段缺少标签 ' + key)
+  }
+  return labels[locale]
+}
+
+const switchField = (descriptor: SourceDescriptor, locale: SettingsLocale): SettingFieldDescriptor => ({
   key: enabledFieldKey(descriptor.id),
   type: 'switch',
-  label: '启用 ' + (descriptor.name['zh-CN'] ?? descriptor.id),
+  label: labelOf(enabledFieldKey(descriptor.id), locale),
   default: true,
 })
 
 const secretField = (
   id: string,
-  label: string,
   sourceCredential: SettingSourceCredential,
+  locale: SettingsLocale,
 ): SettingFieldDescriptor => ({
   key: apiKeyFieldKey(id),
   type: 'secret',
-  label,
+  label: labelOf(apiKeyFieldKey(id), locale),
   sourceCredential,
 })
 
-const textBaseUrlField = (key: string, label: string): SettingFieldDescriptor => ({
+const textBaseUrlField = (key: string, locale: SettingsLocale): SettingFieldDescriptor => ({
   key,
   type: 'text',
-  label,
+  label: labelOf(key, locale),
   default: '',
   maxLength: 200,
 })
 
 /**
- * 设置表面描述,激活期登记给宿主渲染表单。
+ * 按宿主语言生成设置表面描述,激活期登记给宿主渲染表单。
  * 每个内置端点一个启用开关(默认启用)与一个 API Key 输入(无默认值,
  * 引擎只在执行时读);两个自定义端点各一个可选 baseUrl 文本输入与一个 API Key 输入,
  * baseUrl 留空即不注册。secret 字段的 sourceCredential 映射让宿主把值写入
  * 供应端点凭证库:内置端点绑定各自固定基址,自定义端点绑定同份描述里的 baseUrl 字段。
+ * 标签来自上面的同一份双语表;字段键、类型、默认值与映射不随语言变化。
  * 10 个字段,远离引擎的 32 字段与 8 KB 上限。
  */
-export const SETTING_DESCRIPTOR: SettingDescriptor = {
+export const createSettingsDescriptor = (locale: SettingsLocale): SettingDescriptor => ({
   fields: [
-    switchField(DEEPSEEK_ANTHROPIC_SOURCE),
-    secretField(DEEPSEEK_ANTHROPIC_SOURCE.id, 'DeepSeek API Key(Anthropic 形态)', {
-      sourceId: DEEPSEEK_ANTHROPIC_SOURCE.id,
-      baseUrl: DEEPSEEK_ANTHROPIC_SOURCE.endpoints.base,
-    }),
-    switchField(OPENAI_SOURCE),
-    secretField(OPENAI_SOURCE.id, 'OpenAI API Key', {
-      sourceId: OPENAI_SOURCE.id,
-      baseUrl: OPENAI_SOURCE.endpoints.base,
-    }),
-    switchField(ANTHROPIC_SOURCE),
-    secretField(ANTHROPIC_SOURCE.id, 'Anthropic API Key', {
-      sourceId: ANTHROPIC_SOURCE.id,
-      baseUrl: ANTHROPIC_SOURCE.endpoints.base,
-    }),
-    textBaseUrlField(
-      CUSTOM_OPENAI_URL_FIELD_KEY,
-      '自定义 OpenAI 兼容端点 baseUrl(留空不注册)',
+    switchField(DEEPSEEK_ANTHROPIC_SOURCE, locale),
+    secretField(
+      DEEPSEEK_ANTHROPIC_SOURCE.id,
+      {
+        sourceId: DEEPSEEK_ANTHROPIC_SOURCE.id,
+        baseUrl: DEEPSEEK_ANTHROPIC_SOURCE.endpoints.base,
+      },
+      locale,
     ),
-    secretField(CUSTOM_OPENAI_SOURCE.id, '自定义 OpenAI 兼容端点 API Key', {
-      sourceId: CUSTOM_OPENAI_SOURCE.id,
-      baseUrlFieldKey: CUSTOM_OPENAI_URL_FIELD_KEY,
-    }),
-    textBaseUrlField(
-      CUSTOM_ANTHROPIC_URL_FIELD_KEY,
-      '自定义 Anthropic 兼容端点 baseUrl(留空不注册)',
+    switchField(OPENAI_SOURCE, locale),
+    secretField(
+      OPENAI_SOURCE.id,
+      {
+        sourceId: OPENAI_SOURCE.id,
+        baseUrl: OPENAI_SOURCE.endpoints.base,
+      },
+      locale,
     ),
-    secretField(CUSTOM_ANTHROPIC_SOURCE.id, '自定义 Anthropic 兼容端点 API Key', {
-      sourceId: CUSTOM_ANTHROPIC_SOURCE.id,
-      baseUrlFieldKey: CUSTOM_ANTHROPIC_URL_FIELD_KEY,
-    }),
+    switchField(ANTHROPIC_SOURCE, locale),
+    secretField(
+      ANTHROPIC_SOURCE.id,
+      {
+        sourceId: ANTHROPIC_SOURCE.id,
+        baseUrl: ANTHROPIC_SOURCE.endpoints.base,
+      },
+      locale,
+    ),
+    textBaseUrlField(CUSTOM_OPENAI_URL_FIELD_KEY, locale),
+    secretField(
+      CUSTOM_OPENAI_SOURCE.id,
+      {
+        sourceId: CUSTOM_OPENAI_SOURCE.id,
+        baseUrlFieldKey: CUSTOM_OPENAI_URL_FIELD_KEY,
+      },
+      locale,
+    ),
+    textBaseUrlField(CUSTOM_ANTHROPIC_URL_FIELD_KEY, locale),
+    secretField(
+      CUSTOM_ANTHROPIC_SOURCE.id,
+      {
+        sourceId: CUSTOM_ANTHROPIC_SOURCE.id,
+        baseUrlFieldKey: CUSTOM_ANTHROPIC_URL_FIELD_KEY,
+      },
+      locale,
+    ),
   ],
-}
+})
 
 /**
- * 登记设置表面描述。描述是写死的内置数据,引擎整份拒绝(如 PluginSettingsError)
+ * 中文设置表面描述(兼容快照),等价于 createSettingsDescriptor('zh-CN')。
+ * 激活不直接使用它:registerSettingsSurface 按传入 locale 调用 createSettingsDescriptor,
+ * 两边共用同一份标签表与字段构造,不会各自漂移。
+ */
+export const SETTING_DESCRIPTOR: SettingDescriptor = createSettingsDescriptor('zh-CN')
+
+/**
+ * 按传入 locale 生成并登记设置表面描述;locale 缺省按 zh-CN。
+ * 描述由内置双语表生成,引擎整份拒绝(如 PluginSettingsError)
  * 时只写日志继续:设置表面挂不上不应拖住端点注册,执行侧按默认全启用兜底。
  * 登记返回的释放函数由引擎存进 disposer 集合,停用随引擎清理。
  */
-export const registerSettingsSurface = (context: PluginContext): void => {
+export const registerSettingsSurface = (
+  context: PluginContext,
+  locale: SettingsLocale = 'zh-CN',
+): void => {
+  const descriptor = createSettingsDescriptor(locale)
   try {
-    context.settings.register(SETTING_DESCRIPTOR)
+    context.settings.register(descriptor)
     context.log(
-      'dsc-provider-switch: 已登记设置表面(' + String(SETTING_DESCRIPTOR.fields.length) + ' 个字段)',
+      'dsc-provider-switch: 已登记设置表面(' + String(descriptor.fields.length) + ' 个字段, ' + locale + ')',
     )
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)

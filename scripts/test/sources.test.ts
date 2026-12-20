@@ -244,14 +244,14 @@ test('registerBuiltinSources: 按顺序登记三份内置描述并写日志', ()
   assert.ok(logs.every((message) => message.includes('已注册端点')))
 })
 
-test('activate: 激活即注册,重复激活跳过', () => {
+test('activate: 激活即注册,重复激活跳过', async () => {
   reset()
   const first = createFakeContext()
-  activate(first.context)
+  await activate(first.context)
   assert.equal(first.registered.length, 3)
 
   const second = createFakeContext()
-  activate(second.context)
+  await activate(second.context)
   assert.equal(second.registered.length, 0)
   assert.ok(second.logs.some((message) => message.includes('already active')))
 })

@@ -2,7 +2,7 @@ import { manifest } from './manifest.js'
 import { toEngineDescriptor } from './sources/descriptor.js'
 import { registerBuiltinSources } from './sources/register.js'
 import { readEndpointState, registerCustomSources, registerSettingsSurface } from './sources/settings.js'
-import type { PluginContext } from './types.js'
+import type { PluginContext, SettingsLocale } from './types.js'
 
 export { manifest }
 export * from './sources/descriptor.js'
@@ -15,6 +15,7 @@ export type {
   PluginManifest,
   ProviderRunOptions,
   ProviderRunResult,
+  SettingsLocale,
   TextGeneratePayload,
 } from './types.js'
 
@@ -28,6 +29,25 @@ const registeredCustomIds = new Set<string>()
 let activationGeneration = 0
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
+/**
+ * 读取宿主当前语言,供设置字段标签选词。
+ * 旧宿主未提供 settings.locale 或读取失败时只写日志并回退 zh-CN,不阻断激活;
+ * 只有 en-US 使用英文标签,其余返回值按中文处理。
+ */
+const resolveSettingsLocale = async (context: PluginContext): Promise<SettingsLocale> => {
+  const locale = context.settings.locale
+  if (typeof locale !== 'function') {
+    context.log('dsc-provider-switch: 宿主未提供 settings.locale, 设置标签回退 zh-CN')
+    return 'zh-CN'
+  }
+  try {
+    return (await locale.call(context.settings)) === 'en-US' ? 'en-US' : 'zh-CN'
+  } catch (error) {
+    context.log('dsc-provider-switch: 读取宿主语言失败, 设置标签回退 zh-CN: ' + errorText(error))
+    return 'zh-CN'
+  }
+}
 
 /**
  * 按当前设置同步自定义端点声明。
@@ -84,31 +104,36 @@ const refreshCustomSources = (context: PluginContext): void => {
 
 /**
  * 启动入口,引擎在激活时调用,超时 5 秒。
- * 注册分两层:先按内置顺序登记三份内置端点描述,再登记设置表面,
- * 并按设置值注册自定义端点(baseUrl 留空即不注册)。
+ * 注册分两层:先按内置顺序登记三份内置端点描述,再读取宿主当前语言
+ * (context.settings.locale 缺失或读取失败只写日志并回退 zh-CN),
+ * 按该语言生成并登记设置表面,并按设置值注册自定义端点(baseUrl 留空即不注册)。
  * 声明不发起任何网络请求,也不代表宿主立刻使用这条来源;启停开关、
  * API Key 与自定义基址都由用户在宿主设置页填写,插件只读生效值。
  * 宿主提供 settings.onChange 时订阅设置变更:回调里重读自定义端点,
  * 用 registerSource 替换仍存在的声明,用 unregisterSource 撤销已清空的声明。
  * 订阅失败只写日志,不影响激活;两条封装仍在每次 run 前重读设置做启停过滤。
  */
-export const activate = (context: PluginContext): void => {
+export const activate = async (context: PluginContext): Promise<void> => {
   if (active) {
     context.log(manifest.id + ': already active, skip activate')
     return
   }
   active = true
   activationGeneration += 1
+  const generation = activationGeneration
   disposeSettingsChange = null
   context.log(
     manifest.id + ': activated, capabilities ' + manifest.capabilities.join(', ') + ', mounts none',
   )
   registerBuiltinSources(context)
-  registerSettingsSurface(context)
+  const locale = await resolveSettingsLocale(context)
+  if (!active || generation !== activationGeneration) {
+    return
+  }
+  registerSettingsSurface(context, locale)
   for (const id of registerCustomSources(context)) {
     registeredCustomIds.add(id)
   }
-  const generation = activationGeneration
   try {
     const onChange = context.settings.onChange
     if (typeof onChange === 'function') {

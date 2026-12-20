@@ -1,6 +1,6 @@
 # 供应端点注册与调用封装设计
 
-> 状态:内置端点、注册、运行时校验、两条封装与设置表面(settings:surface)已落地;设置 secret 经 `sourceCredential` 映射写入供应端点凭证库(内置固定基址、自定义按 baseUrl 字段);宿主执行层已按 `format` 分派 `anthropic-messages` 与 `openai-chat`,两种格式的 `text.generate` 与 `models.list` 均已接通,`openai-chat` 的当前限制见 2.3 与第六节;两条封装已把解析出的目标端点 id 作为 `options.sourceId` 传给宿主(未指定时宿主仍取该能力的第一个端点);宿主设置变更订阅(settings.onChange)已接通,自定义端点声明随设置变更重新登记或注销。界面级默认端点选择与按插件限定的可选集合仍是缺口,见第六节缺口清单。
+> 状态:内置端点、注册、运行时校验、两条封装与设置表面(settings:surface)已落地;设置 secret 经 `sourceCredential` 映射写入供应端点凭证库(内置固定基址、自定义按 baseUrl 字段);宿主执行层已按 `format` 分派 `anthropic-messages` 与 `openai-chat`,两种格式的 `text.generate` 与 `models.list` 均已接通,`openai-chat` 的当前限制见 2.3 与第六节;两条封装已把解析出的目标端点 id 作为 `options.sourceId` 传给宿主(未指定时宿主仍取该能力的第一个端点);宿主设置变更订阅(settings.onChange)已接通,自定义端点声明随设置变更重新登记或注销;设置字段标签已按宿主语言(settings:locale)选词。界面级默认端点选择与按插件限定的可选集合仍是缺口,见第六节缺口清单。
 > 本文记录机制与取舍理由;描述文件的结构口径见 [../spec.md](../spec.md),规范与 Schema 见 [../../specs/README.md](../../specs/README.md);三者冲突时以实现为准并当轮对齐。
 
 ## 一、定位与边界
@@ -11,8 +11,8 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 |:---:|:---:|
 | 内置三份端点描述并在激活时注册 | 不改写宿主的任何一次会话请求:不申请 `chat:request`,不声明挂载点 |
 | 提供文本生成与模型列表两条执行封装,执行前按设置过滤停用端点,并把解析出的目标端点 id 作为 `options.sourceId` 传给 `context.provider.run` | 不自行执行请求:执行端点与凭证读取都在宿主,未指定 `sourceId` 时宿主仍取该能力的第一个端点 |
-| 经 `settings:surface` 登记设置表面 | 不读、不存、不传任何密钥:凭证由用户在宿主设置页填写,引擎在执行时读取,插件连「是否已配置」都看不到 |
-| 注册前对内置描述做一次运行时校验 | 不自行造 DOM:字段描述交宿主渲染,插件不碰控件、样式与 i18n |
+| 经 `settings:locale` 读取宿主语言并经 `settings:surface` 登记设置表面 | 不读、不存、不传任何密钥:凭证由用户在宿主设置页填写,引擎在执行时读取,插件连「是否已配置」都看不到 |
+| 注册前对内置描述做一次运行时校验 | 不自行造 DOM:字段描述与按宿主语言选词的标签交宿主渲染,插件不碰控件、样式与宿主 i18n 字典 |
 | 记录方言与引擎协议格式之间的映射 | 不做通用联网:只能打到注册表里的端点,不走 `net:fetch` |
 
 两条能力分开申请的理由与上游一致:声明只交描述,执行会花用户填的 Key 与端点额度,授权单位不该相同(`provider:source` 限登记 50 次/10 秒,注销不占登记名额;`provider:run` 限执行 10 次/10 秒,单次建立调用 15 秒,流式回流惰性产出不占该预算)。
@@ -75,7 +75,7 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 
 ## 四、注册与运行时校验
 
-激活(`src/index.ts` 的 `activate`)按内置顺序逐条注册内置端点(`src/sources/register.ts`),登记设置表面,按设置值登记自定义端点,并订阅设置变更。
+激活(`src/index.ts` 的 `activate`,async)按内置顺序逐条注册内置端点(`src/sources/register.ts`),读取宿主语言(`settings:locale`,缺失或读取失败只写日志回退 zh-CN)后按该语言登记设置表面,按设置值登记自定义端点,并订阅设置变更。
 
 - 注册前对每份描述跑 `validateSourceDescriptor`(`src/sources/validate.ts`):结构规则与跨字段规则与 Schema、脚本同口径(schemaVersion、id、name、format、端点拼接形态、credential、能力对象逐项形状、方言与 stream 一致、prompt:system 同声明、requiredParams 包含于 params、file-id 依赖 files 端点)。内置数据是写死的,但校验失败宁可抛错,不把非法描述交给引擎。
 - 校验失败(内置数据缺陷)直接抛错;引擎拒绝(如 `PluginSourceError`、同 id 冲突)只写插件日志并继续,不让一个坏条目拖住其余端点。
@@ -103,12 +103,12 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 
 ### 设置表面与启停过滤
 
-宿主的插件设置表面(`settings:surface`,实现在引擎 `pluginSettings.ts`)已落地,本插件按它接通端点配置:
+宿主的插件设置表面(`settings:surface`,实现在引擎 `pluginSettings.ts`)与宿主语言读取(`settings:locale`)已落地,本插件按它接通端点配置与标签本地化:
 
 | 环节 | 落点 | 说明 |
 |:---:|:---:|:---|
-| 字段描述 | `src/sources/settings.ts` 的 `SETTING_DESCRIPTOR` | 10 个字段:每个内置端点一个 `switch`(默认启用)与一个 `secret`(API Key,无默认值,`sourceCredential` 绑定该端点 id 与固定 baseUrl),加两个可选 `text`(自定义 OpenAI/Anthropic 兼容端点 baseUrl,默认空串,留空即不注册)及各自一个 `secret`(自定义端点 API Key,无默认值,`sourceCredential` 绑定自定义端点 id 与对应 baseUrl 字段键)。label 由插件直给,不占用宿主字典的 labelKey |
-| 登记 | `activate` → `registerSettingsSurface` | 与 `registerSource` 同法:只登记描述、不交控件;引擎整份拒绝(如 `PluginSettingsError`)时只写日志继续,不拖住端点注册;释放函数随引擎 disposer 集合,停用随引擎清理 |
+| 字段描述 | `src/sources/settings.ts` 的 `createSettingsDescriptor(locale)` | 10 个字段:每个内置端点一个 `switch`(默认启用)与一个 `secret`(API Key,无默认值,`sourceCredential` 绑定该端点 id 与固定 baseUrl),加两个可选 `text`(自定义 OpenAI/Anthropic 兼容端点 baseUrl,默认空串,留空即不注册)及各自一个 `secret`(自定义端点 API Key,无默认值,`sourceCredential` 绑定自定义端点 id 与对应 baseUrl 字段键)。标签来自同一份 zh-CN/en-US 双语表,按激活时的宿主语言选一侧;label 由插件直给,不占用宿主字典的 labelKey,每项须为 1 到 40 字符。`SETTING_DESCRIPTOR` 是 `createSettingsDescriptor('zh-CN')` 的兼容快照。英文自定义 baseUrl 标签受 40 字符上限约束,未重复「留空不注册」提示,该语义由默认空串与上文承担 |
+| 登记 | `activate` → 读取 `context.settings.locale()` → `registerSettingsSurface(context, locale)` | 激活时先读取宿主语言:返回 `en-US` 用英文,其余用中文;方法缺失或读取抛错只写日志并回退 zh-CN,不阻断注册。登记时按传入 locale 生成描述,与 `registerSource` 同法:只登记描述、不交控件;引擎整份拒绝(如 `PluginSettingsError`)时只写日志继续,不拖住端点注册;释放函数随引擎 disposer 集合,停用随引擎清理。标签在激活时定型,切换宿主语言需重新激活 |
 | 读侧 | `context.settings.values()` | 只读自身命名空间:覆盖值优先,否则默认值;`secret` 字段完全不返回,连「是否已配置」也不可见 |
 | 变更订阅 | `activate` → `context.settings.onChange` | 宿主落盘后回调,不占限流名额;回调里重读 `readEndpointState`:当前存在的自定义端点重新 `registerSource`(宿主替换本插件旧声明),已登记但当前不存在的 custom id 调 `unregisterSource`;订阅失败或回调内异常只写日志,读不到设置时保留现有声明 |
 | 执行过滤 | `run.ts` 的 `resolveTargetDescriptor` | 每次 run 前重读 `values()` 推导启停:目标端点被停用按 `endpoint-disabled` 拒绝,不发 run、不花额度;未传描述时取「启用的内置端点 + 自定义端点」的第一个,全部停用同样拒绝;解析出的目标端点 id 作为本次 `provider.run` 的 `sourceId` |
@@ -121,7 +121,7 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 
 凭证接线由宿主的显式映射完成:本插件只在 5 个 `secret` 字段上声明 `sourceCredential`,不读取也不保存密钥。宿主在 `pluginSettings.set` 保存映射字段时解析 baseUrl(固定值,或同份描述里 baseUrl 字段当前生效值)并调用 `writeSourceCredential`,写入与 `provider:run` 读取相同的「端点 id + 规范化 baseUrl」键;`secretConfigured` 取 `readSourceCredential` 的 `status === 'ok'`,`reset` / `resetAll` 只清除当前映射基址的对应记录。自定义端点 baseUrl 修改后旧基址的凭证不会自动迁移或清理,新基址读不到旧 Key(同 sourceId 的旧记录会得到 stale),需要重新填写;这是既有 stale 保护的一部分。
 
-两条能力分开申请的理由不变;`settings:surface` 单独第三条:它只交描述,写侧在宿主的 `engine.pluginSettings(pluginId)` 门面(带 `sourceCredential` 映射的 secret 由该门面写入供应端点凭证库),插件读不到密钥,与前两条互不授受。
+两条能力分开申请的理由不变;`settings:surface` 单独第三条:它只交描述,写侧在宿主的 `engine.pluginSettings(pluginId)` 门面(带 `sourceCredential` 映射的 secret 由该门面写入供应端点凭证库),插件读不到密钥,与前两条互不授受。`settings:locale` 是第四条:只读当前宿主语言用于设置字段标签选词,不接触设置值、凭证与写侧;清单四项能力与 `settings:locale` 的申请一致。
 
 ## 六、缺口与未定稿
 
@@ -142,7 +142,7 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 | 执行错误码 | `dsc-plugin-engine/providerRun.ts` 的七类 `ProviderRunErrorCode` |
 | 流式事件与模型清单形态 | `dsc-core/sources.ts`:text / thinking / title / end 四类事件;models 只含 id |
 | DeepSeek Anthropic 形态路径与鉴权 | `services/api/client.ts` 第 15 行(/anthropic/v1)、第 85 行(x-api-key)、`verifyApiKey`(`GET /models`) |
-| `settings:surface` 能力与上下文成员 | 引擎 `dsc-plugin-engine/capabilities.ts` 的 'settings:surface' 策略行(登记与读取共用 60 次/10 秒)与 `settings.register` / `settings.values` / `settings.onChange` 的装配;`types.ts` 的 `SettingsCapability` 与 `pluginSettings.ts` 的 `SettingsChangeHandler` |
+| `settings:locale` 与 `settings:surface` 能力与上下文成员 | 引擎 `dsc-plugin-engine/capabilities.ts` 的 'settings:locale'(60 次/10 秒,单次 3 秒)与 'settings:surface' 策略行(登记与读取共用 60 次/10 秒);`settings.locale()` 返回当前宿主语言的 `Promise`,以及 `settings.register` / `settings.values` / `settings.onChange` 的装配;`types.ts` 的 `SettingsCapability` 与 `pluginSettings.ts` 的 `SettingsChangeHandler` |
 | 设置字段的类型与校验 | 引擎 `dsc-plugin-engine/pluginSettings.ts`:`SettingFieldType` 五类、`SETTING_KEY_PATTERN`、secret 无默认值(default-forbidden)、非 secret 必有 default(invalid-default)、上限 32 字段 / 8 KB(含 `sourceCredential` 映射) |
 | secret 到供应端点凭证的映射 | 引擎 `pluginSettings.ts` 的 `SettingSourceCredential` 与 `checkSettingDescriptor`:`sourceCredential` 仅 secret 可带,`sourceId` 按 `isSourceId` 校验,`baseUrl` 与 `baseUrlFieldKey` 二选一,引用字段须为同份描述的 text;非法按 `invalid-source-credential` 拒绝。写、读状态与清理分别经 `credentials.ts` 的 `writeSourceCredential` / `readSourceCredential` / `clearSourceCredential` |
 | 值的两层语义与 secret 不可见 | `pluginSettings.ts` 的 `pluginSettingValuesForPlugin`:secret 字段对插件完全不返回;`PluginSettingsFacade.values()` 的 `secretConfigured` 只给宿主门面,不进插件上下文 |
