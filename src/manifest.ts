@@ -17,7 +17,7 @@ import type { PluginManifest } from './types.js'
 export const manifest: PluginManifest = {
   id: 'dsc-provider-switch',
   name: 'Provider Switch',
-  version: '0.1.0',
+  version: '0.1.1',
   engines: '^1.0.0',
   capabilities: ['provider:source', 'provider:run', 'settings:locale', 'settings:surface'],
 }
