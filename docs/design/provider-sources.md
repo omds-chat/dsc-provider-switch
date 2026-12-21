@@ -1,6 +1,6 @@
 # 供应端点注册与调用封装设计
 
-> 状态:内置端点、注册、运行时校验、两条封装与设置表面(settings:surface)已落地;设置 secret 经 `sourceCredential` 映射写入供应端点凭证库(内置固定基址、自定义按 baseUrl 字段);宿主执行层已按 `format` 分派 `anthropic-messages` 与 `openai-chat`,两种格式的 `text.generate` 与 `models.list` 均已接通,`openai-chat` 的当前限制见 2.3 与第六节;两条封装已把解析出的目标端点 id 作为 `options.sourceId` 传给宿主(未指定时宿主仍取该能力的第一个端点);宿主设置变更订阅(settings.onChange)已接通,自定义端点声明随设置变更重新登记或注销,只有宿主 `registerSource` 未抛错才计入已接受候选,重新登记被拒时尝试撤销旧声明并移出候选;设置字段标签已按宿主语言(settings:locale)选词。插件级首选端点设置已接通:设置描述含 `preferred-endpoint` select(默认 `auto`),每次 run 前在启用的内置端点与宿主已接受注册的自定义端点候选中应用偏好,不可用(含被宿主拒绝注册)时回退首个候选,显式描述仍优先。运行时宿主以 `capability-unavailable` 拒绝当前 sourceId 时,未显式传描述的两条封装按候选顺序继续尝试下一候选,其它错误不重试;全部候选不可用时抛最后错误;显式描述不回退。宿主全局 `allowLanHttp` 开关变化不触发插件重读或重新登记,这是剩余限制,见第六节。宿主级全局默认端点选择与按调用方限定的可选集合仍是缺口,见第六节缺口清单。
+> 状态:内置端点、注册、运行时校验、两条封装与设置表面(settings:surface)已落地;设置 secret 经 `sourceCredential` 映射写入供应端点凭证库(内置固定基址、自定义按 baseUrl 字段);宿主执行层已按 `format` 分派 `anthropic-messages` 与 `openai-chat`,两种格式的 `text.generate` 与 `models.list` 均已接通,`openai-chat` 的当前限制见 2.3 与第六节;两条封装已把解析出的目标端点 id 作为 `options.sourceId` 传给宿主(未指定时宿主仍取该能力的第一个端点);宿主设置变更订阅(settings.onChange)已接通,自定义端点声明随设置变更重新登记或注销,只有宿主 `registerSource` 未抛错才计入已接受候选,重新登记被拒时尝试撤销旧声明并移出候选;设置字段标签已按宿主语言(settings:locale)选词。插件级首选端点设置已接通:设置描述含 `preferred-endpoint` select(默认 `auto`),每次 run 前在启用的内置端点与宿主已接受注册的自定义端点候选中应用偏好,不可用(含被宿主拒绝注册)时回退首个候选,显式描述仍优先。运行时宿主以 `capability-unavailable` 拒绝当前 sourceId 时,未显式传描述的两条封装按候选顺序继续尝试下一候选,其它错误不重试;全部候选不可用时抛最后错误;显式描述不回退。宿主全局 `allowLanHttp` 开关变化不触发插件重读或重新登记,这是剩余限制,见第六节。宿主级全局默认端点选择仍是缺口;显式 sourceId 已限调用方当前生效拥有的端点,见第六节缺口清单。
 > 本文记录机制与取舍理由;描述文件的结构口径见 [../spec.md](../spec.md),规范与 Schema 见 [../../specs/README.md](../../specs/README.md);三者冲突时以实现为准并当轮对齐。
 
 ## 一、定位与边界
@@ -142,7 +142,7 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 
 | 缺口 | 现状 | 需要什么 |
 |:---:|:---|:---|
-| 宿主级默认选择与端点归属待宿主 | 本插件级首选端点已落地:设置页的 `preferred-endpoint` select 让用户在本插件候选内选首选,两条封装每次 run 前把解析出的目标端点 id 作为 `sourceId` 传给宿主,未传时宿主仍取该能力的第一个端点;偏好不可用时只在本插件内回退首个启用候选,显式描述仍优先。宿主侧仍无用户级、跨插件的「某项能力默认用哪个端点」记录,`sourceId` 也未按调用方限定可选集合,拿到 `provider:run` 的插件仍可在其他插件声明的端点上发起调用;本插件的设置不约束其他调用方或会话主链路 | 宿主提供用户级或全局默认端点选择与按调用方限定的可选集合约束,并明确跨调用者的失败回退策略 |
+| 宿主级默认选择待宿主 | 本插件级首选端点已落地:设置页的 `preferred-endpoint` select 让用户在本插件候选内选首选,两条封装每次 run 前把解析出的目标端点 id 作为 `sourceId` 传给宿主,未传时宿主仍取该能力的第一个端点;偏好不可用时只在本插件内回退首个启用候选,显式描述仍优先。宿主侧仍无用户级、跨插件的「某项能力默认用哪个端点」记录;显式 `sourceId` 只允许该端点当前生效的声明方使用,其他调用方按 `capability-unavailable` 拒绝,不读凭证也不执行;未传 `sourceId` 时宿主仍按旧口径取全局首端点,不校验归属。本插件的设置不约束其他调用方或会话主链路 | 宿主提供用户级或全局默认端点选择,并明确跨调用者的失败回退策略 |
 | 宿主全局 URL 策略与插件接受状态不同步 | 插件只在激活与 `settings.onChange` 触发的登记/刷新时观察 `registerSource` 是否抛错,并把结果记在已接受集合。宿主「允许局域网 http 供应端点」(`allowLanHttp`)是宿主全局开关,变更不会触发本插件 `settings.onChange`,插件不会立即重读或重新登记:此前被拒的自定义端点不会自动恢复,此前已接受的声明也不会随策略关闭自动移出候选,直到下次改动本插件设置或重新激活触发同步 | 宿主在全局 URL 策略变化时通知受影响的插件或重新校验/撤销旧声明,或提供可查询的当前已注册声明与策略状态的接口 |
 | `openai-chat` 剩余限制 | `text.generate` 与 `models.list` 已接通;`text.generate` 只支持文本内容,不支持 `image`/`document` 文件块、`tools` 与 `tool_calls` 增量、`thinking`/`search`/`title` 请求映射,也没有 `reasoning_effort`/`stream_options`;宿主现有用例为离线 fetch 桩,真实端点端到端未验证。详见 2.3 | 按需补齐多模态、工具增量与专属请求字段映射;在真实 OpenAI 兼容端点验证流式 `text.generate` 与 `models.list` |
 | doubao 未内置 | `schemas/examples/doubao.descriptor.json` 已按调研落成方言示例,但豆包的 `reasoning:think` 形态(type-toggle 加 effort-level 并存、responseField)超出本版 Schema 的单分叉表达,未内置注册 | Schema 演进后再评估;见 docs/spec.md 第八节 |
