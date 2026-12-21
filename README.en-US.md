@@ -101,3 +101,16 @@ dsc-provider-switch/
 | `pnpm run validate:specs` | Validate the spec-area schemas, positive and negative samples, and this repository's meta data |
 
 Tests and validation are zero-dependency and run offline, with no network access and no dependency installation; running the tests needs Node 22.18 or newer (built-in type stripping).
+
+## Build artifacts and optional author signing
+
+`pnpm run build` clears `dist/` and writes `plugin.js`, `meta.json` and `MUST_PLUSH_WITH_PACKAGE`. Author signing is off by default and produces no signature files; while disabled, the artifacts are byte-for-byte identical to a plain build. To sign, set the following environment variables for the build process:
+
+| Environment variable | Value | Notes |
+|:---:|:---:|:---:|
+| `AUTHOR_SIGN_ENABLE` | `true` | Only `true` enables signing (case-insensitive, surrounding whitespace ignored); any other value means off |
+| `AUTHOR_SIGN_PRIVATE_KEY` | Ed25519 PKCS#8 PEM | The private key contents (line breaks may be written as literal `\n`) or a private key file path relative to the repository root |
+
+Signing needs OpenSSL 3.0 or newer; set `OPENSSL_BIN` to point at the executable. After `plugin.js` is written, the build uses OpenSSL to make a naked-public-key detached signature over its raw bytes, writes `dist/plugin.js.author.sig` (64 binary bytes) and the public key `dist/author_pub.pem` derived from the private key, then verifies the signature with that public key. A missing, unreadable, non-PKCS#8 or non-Ed25519 private key, or any signing or self-check failure, fails the build instead of being skipped silently. Only `plugin.js` is signed, and no `meta.json.author.sig` is produced.
+
+When releasing with signing enabled, ship `dist/plugin.js.author.sig` and `dist/author_pub.pem` with the package, and hand `author_pub.pem` to the plugin collection for `plugins/<author>/author_pub.pem`. The variables are read from the process environment only; the repository `.env` is not loaded.

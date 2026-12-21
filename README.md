@@ -101,3 +101,16 @@ dsc-provider-switch/
 | `pnpm run validate:specs` | 校验规范区的 Schema、正反例样例与本仓库 meta 数据 |
 
 测试与校验零依赖、离线可跑,不联网、不安装依赖;跑测试需要 Node 22.18 或更高版本(内置类型剥离)。
+
+## 构建产物与可选作者签名
+
+`pnpm run build` 先清空 `dist/`,再产出 `plugin.js`、`meta.json` 与 `MUST_PLUSH_WITH_PACKAGE`。默认不启用作者签名,也不产出任何签名文件;未启用时构建产物与只打包时逐字节一致。需要作者签名时,在进程环境中设置以下变量后运行构建:
+
+| 环境变量 | 取值 | 说明 |
+|:---:|:---:|:---:|
+| `AUTHOR_SIGN_ENABLE` | `true` | 只有 `true` 才启用(忽略大小写与首尾空格),其他取值视为关闭 |
+| `AUTHOR_SIGN_PRIVATE_KEY` | Ed25519 PKCS#8 PEM | 私钥内容(换行可写成字面量 `\n`)或私钥文件路径(相对仓库根目录) |
+
+启用后需要 OpenSSL 3.0 或更高版本(可用 `OPENSSL_BIN` 指定可执行文件)。构建在 `plugin.js` 落盘后用 OpenSSL 对原始字节生成裸公钥分离签名 `dist/plugin.js.author.sig`(64 字节二进制),并导出由私钥推导的 `dist/author_pub.pem`,再用公钥自验。私钥缺失、不可读、不是 PKCS#8 PEM 或不是 Ed25519 私钥,以及任何签名或自检失败都会让构建直接失败,不会静默跳过。签名只覆盖 `plugin.js`,不产出 `meta.json.author.sig`。
+
+发布时把 `dist/plugin.js.author.sig` 与 `dist/author_pub.pem` 随包交付,并把 `author_pub.pem` 交给插件合集放到 `plugins/<作者>/author_pub.pem`。环境变量只从进程环境读取,不读取仓库 `.env`。
