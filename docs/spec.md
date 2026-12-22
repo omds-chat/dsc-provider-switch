@@ -255,10 +255,13 @@ node scripts/validate-specs.mjs
 
 ```text
 [1/6] 规范版本与 Schema 文件
-通过  规范版本与 Schema 路径: spec_version 1.1.0,dsc_core 1.0.0
+通过  规范版本与 Schema 路径: spec_version 1.3.0,dsc_core 1.0.0
 [2/6] 清单与 meta Schema 结构
 通过  schemas/manifest/plugin-manifest.schema.json
 通过  schemas/runtime/meta.json
+通过  schemas/manifest/plugin-manifest.schema.json 的 mount 枚举
+通过  schemas/runtime/meta.json 的 mount 枚举
+      跳过 build.mjs 的 MOUNTS 校验:本仓构建脚本沿用精简 meta 构建,不维护该常量
 [3/6] 来源描述 Schema 自身静态检查: schemas/source-descriptor.schema.json
 通过  Schema 关键字白名单、$ref、pattern、$id 与必备顶层字段
 通过  内联 example[0] deepseek
@@ -271,9 +274,10 @@ node scripts/validate-specs.mjs
 [5/6] 清单与 meta 正反例
 通过  正例 schemas/examples/manifest.full.valid.json
 通过  正例 schemas/examples/manifest.valid.json
+通过  正例 schemas/examples/meta.full.valid.json
 通过  正例 schemas/examples/meta.valid.json
 通过  反例 schemas/examples/invalid/manifest.bad-id.json 已被拒绝
-      （其余 15 个反例逐条列出）
+      （其余 17 个反例逐条列出）
 [6/6] 语义一致性与本仓库数据
 通过  anthropic 声明 vision:image 与 document:read
 通过  deepseek 不声明 vision:image 与 document:read
@@ -283,7 +287,7 @@ node scripts/validate-specs.mjs
 通过  deepseek-anthropic 走 /anthropic/v1/messages 且用 x-api-key
 通过  package.json 派生的 meta.json
 通过  构建产物 meta.json
-自检通过: 1 份来源描述 Schema,1 条内联实例,5 份来源描述正例,3 份清单与 meta 正例,16 个反例
+自检通过: 1 份来源描述 Schema,1 条内联实例,5 份来源描述正例,4 份清单与 meta 正例,18 个反例
 ```
 
 ## 八、版本演进规则

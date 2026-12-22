@@ -1,4 +1,5 @@
 import { manifest } from './manifest.js'
+import { registerProviderStatusPage } from './slots/status-page.js'
 import { registerBuiltinSources } from './sources/register.js'
 import {
   registerCustomSources,
@@ -14,12 +15,20 @@ export * from './sources/validate.js'
 export * from './sources/run.js'
 export * from './sources/register.js'
 export * from './sources/settings.js'
+export * from './slots/status-page.js'
 export type {
+  PageBlock,
+  PageListItemDescriptor,
+  PageSlotDescriptor,
   PluginContext,
   PluginManifest,
+  PluginUiApi,
   ProviderRunOptions,
   ProviderRunResult,
   SettingsLocale,
+  SlotDataHandler,
+  SlotDescriptorBody,
+  SlotName,
   TextGeneratePayload,
 } from './types.js'
 
@@ -71,7 +80,8 @@ const refreshCustomSources = (context: PluginContext): void => {
  * 启动入口,引擎在激活时调用,超时 5 秒。
  * 注册分两层:先按内置顺序登记三份内置端点描述,再读取宿主当前语言
  * (context.settings.locale 缺失或读取失败只写日志并回退 zh-CN),
- * 按该语言生成并登记设置表面,并按设置值注册自定义端点(baseUrl 留空即不注册)。
+ * 按该语言生成并登记设置表面,并按设置值注册自定义端点(baseUrl 留空即不注册);
+ * 随后尝试登记 settings.page 的只读供应端点状态页,旧宿主拒绝只写日志,不阻断 provider 能力。
  * 声明不发起任何网络请求,也不代表宿主立刻使用这条来源;启停开关、
  * API Key 与自定义基址都由用户在宿主设置页填写,插件只读生效值。
  * 宿主提供 settings.onChange 时订阅设置变更:回调里重读自定义端点,
@@ -98,6 +108,7 @@ export const activate = async (context: PluginContext): Promise<void> => {
   }
   registerSettingsSurface(context, locale)
   registerCustomSources(context)
+  registerProviderStatusPage(context, locale)
   try {
     const onChange = context.settings.onChange
     if (typeof onChange === 'function') {

@@ -134,7 +134,20 @@ dsc-provider-switch 把「一个模型来源的端点描述」做成可注册的
 
 凭证接线由宿主的显式映射完成:本插件只在 5 个 `secret` 字段上声明 `sourceCredential`,不读取也不保存密钥。宿主在 `pluginSettings.set` 保存映射字段时解析 baseUrl(固定值,或同份描述里 baseUrl 字段当前生效值)并调用 `writeSourceCredential`,写入与 `provider:run` 读取相同的「端点 id + 规范化 baseUrl」键;`secretConfigured` 取 `readSourceCredential` 的 `status === 'ok'`,`reset` / `resetAll` 只清除当前映射基址的对应记录。自定义端点 baseUrl 修改后旧基址的凭证不会自动迁移或清理,新基址读不到旧 Key(同 sourceId 的旧记录会得到 stale),需要重新填写;这是既有 stale 保护的一部分。
 
-两条能力分开申请的理由不变;`settings:surface` 单独第三条:它只交描述,写侧在宿主的 `engine.pluginSettings(pluginId)` 门面(带 `sourceCredential` 映射的 secret 由该门面写入供应端点凭证库),插件读不到密钥,与前两条互不授受。`settings:locale` 是第四条:只读当前宿主语言用于设置字段标签选词,不接触设置值、凭证与写侧;清单四项能力与 `settings:locale` 的申请一致。
+两条能力分开申请的理由不变;`settings:surface` 单独第三条:它只交描述,写侧在宿主的 `engine.pluginSettings(pluginId)` 门面(带 `sourceCredential` 映射的 secret 由该门面写入供应端点凭证库),插件读不到密钥,与前两条互不授受。`settings:locale` 是第四条:只读当前宿主语言用于设置字段标签选词,不接触设置值、凭证与写侧;`ui:slot` 是第五条:只登记声明式设置页描述并回流非密钥状态,不提供写侧或密钥访问。清单现有五项能力与各自用途一致。
+
+### 只读供应端点状态页(settings.page)
+
+alpha.4 起清单申请 `ui:slot`,并在 `slots` 白名单只声明 `settings.page`。激活时在设置表面与自定义端点登记后,调用 `context.ui.registerSlot('settings.page', descriptor)` 登记 id 为 `provider-endpoint-status` 的只读页(order 100,省略 `when` 按 `always`),再用 `context.ui.onSlotData('settings.page', handler)` 按当前非密钥设置回流完整描述。旧宿主没有 `ui`、`registerSlot` 或 `onSlotData`,或宿主拒绝登记时,只写插件日志,不阻断 `provider:source`/`provider:run` 与设置表面。
+
+页面只交声明式描述,只有 text 与 list 区块,没有 form/actions/document,不提供写入或动作:
+
+- overview 与 key-note 说明只读边界:不显示 API Key、不判断密钥是否已配置,「首选」只作用于本插件供应端点候选,不代表宿主主聊天或其他插件已改道。
+- preferred-summary 显示首选设置(`auto` 或已知端点 id;未识别值按自动处理提示)与本插件当前默认候选。后者与执行侧同一候选口径:启用的内置端点加本次激活期宿主已接受的自定义端点,首选在候选中则置首,否则取候选首项;无候选时如实说明。
+- builtin-endpoints 列出三个内置端点及启用/停用徽标;custom-endpoints 列出两个自定义端点,只显示 baseUrl 是否填写、是否通过插件结构校验、本次激活期宿主是否接受(未填写 / baseUrl 无效 / 宿主已接受 / 宿主未接受 / 待宿主确认),不展示 baseUrl 原文。
+- 页面只读取 `settings.values()` 的非密钥键(启用开关、首选、自定义 baseUrl 字段)与已接受集合,不读取任何 API Key 字段;设置读取失败时只给 unavailable 与 key-note,不生成可能失真的列表。语言沿用激活时解析的 locale,文案中英成对。
+
+
 
 ## 六、缺口与未定稿
 

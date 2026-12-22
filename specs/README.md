@@ -1,6 +1,6 @@
 # dsc 插件规范区
 
-本目录与 [schemas/](../schemas/runtime/meta.json) 一起收拢 dsc 插件的运行时规范、开发规范与 JSON Schema。规范内容来自 DeepSeek-Chat-Enhanced 的 `dsc-plugin-engine` 实现与其开发文档,正文随本仓库从 dsc-plugin-template 复制保留,本仓库只做收拢、机器可校验化与本地校验,不新增规则;唯一例外是插件联网口径(见下节「权威来源与引用约定」),那是产品裁定,不是对实现的记述。
+本目录与 [schemas/](../schemas/runtime/meta.json) 一起收拢 dsc 插件的运行时规范、开发规范、JSON Schema。规范内容来自 DeepSeek-Chat-Enhanced 的 `dsc-plugin-engine` 实现与其开发文档,正文随本仓库从 dsc-plugin-template 复制保留,本仓库只做收拢、机器可校验化与本地校验,不新增规则。当前同步 dsc-plugin-template 的 `spec_version` 1.3.0。
 
 ## 内容
 
@@ -11,8 +11,8 @@
 | [spec-version.json](spec-version.json) | 规范版本与 Schema 路径,供其他仓库引用时锁定 |
 | [../schemas/manifest/plugin-manifest.schema.json](../schemas/manifest/plugin-manifest.schema.json) | 清单 Schema |
 | [../schemas/runtime/meta.json](../schemas/runtime/meta.json) | 运行时 meta Schema |
-| [../schemas/examples/manifest.valid.json](../schemas/examples/manifest.valid.json) | Schema 的通过样例与反例 |
-| [dsc-plugin-template 的 examples/session-digest](https://github.com/omds-chat/dsc-plugin-template/blob/main/examples/session-digest/index.ts) | 先行代码实现:清单导出、激活与停用、能力申请(示例留在上游仓库,本仓库不复制) |
+| [../schemas/examples/](../schemas/examples) | Schema 的正例与反例 |
+| [../schemas/source-descriptor.schema.json](../schemas/source-descriptor.schema.json) | 本仓来源描述 Schema(上游副本之外的自有资产) |
 | [../scripts/validate-specs.mjs](../scripts/validate-specs.mjs) | 零依赖校验脚本 |
 
 ## 权威来源与引用约定
@@ -33,16 +33,21 @@ node scripts/validate-specs.mjs <清单文件>                # 校验单个清�
 node scripts/validate-specs.mjs <meta.json> --schema meta # 校验单个运行时 meta
 ```
 
-脚本只用 Node 内置模块,不联网、不安装依赖。自检覆盖:规范版本与 Schema 路径一致、Schema 结构可用、正例通过、反例被拒绝、`package.json` 派生的 meta 通过运行时 meta Schema。若磁盘上存在构建产出的 `meta.json`,也会一并校验。
+脚本只用 Node 内置模块,不联网、不安装依赖。自检覆盖:规范版本与 Schema 路径一致、Schema 结构可用、挂载点枚举与契约一致、正例通过、反例被拒绝、来源描述的跨字段规则、`package.json` 派生的 meta 通过运行时 meta Schema。若磁盘上存在构建产出的 `meta.json`,也会一并校验。
 
 ## 已知差异
 
-规范正文与 Schema 已随上游 spec_version 1.1.0 逐字同步,`specs/` 两份规范、`spec-version.json` 与 `schemas/manifest`、`schemas/runtime` 及其样例都是上游原样副本,与模板的差异条目已清零。本表只按「实现/本仓 vs 上游文档」的单向口径保留本仓真实存在的本地差异:本仓与实现的取舍写在一侧,不修改上游文档;上游文件指 dsc-plugin-template 的对应文件,行号为当前正文位置。
+本仓的规范正文、清单与运行时 meta 的 Schema 及共用样例已和 dsc-plugin-template 的 `spec_version` 1.3.0 逐字对齐。来源描述 Schema、五份 `*.descriptor.json` 方言样例与描述相关的跨字段校验是本仓按自身领域保留的资产,不进入上游副本。下表只记录本仓相对上游模板仍存在的本地差异,不修改上游文档:
 
-| 主题 | 上游文档口径 | 实现/本仓口径 | 本仓处置 |
+| 主题 | 上游(dsc-plugin-template)口径 | 本仓口径 | 上游位置 |
 |:---:|:---:|:---:|:---:|
-| 来源描述文件的归属 | 上游规范区不含来源描述文件:[spec-version.json](https://github.com/omds-chat/dsc-plugin-template/blob/main/specs/spec-version.json) 4-7 行的 `schemas` 只登记清单与运行时 meta 两份 Schema,上游 `schemas/` 目录也没有 descriptor 条目 | 本仓的来源描述由 [docs/spec.md](../docs/spec.md) 承担权威口径,结构契约在 [schemas/source-descriptor.schema.json](../schemas/source-descriptor.schema.json),五份方言样例为 [schemas/examples/](../schemas/examples/) 下的 `*.descriptor.json`,校验脚本对它们单独成段([scripts/validate-specs.mjs](../scripts/validate-specs.mjs) 第 3、4 段) | 保留为本仓自有资产,不进入上游副本,也不反向要求上游收录 |
-| 供应端点声明的替换与注销 | 上游运行时规范只列 `context.provider.registerSource`,没有注销成员,也未说明同一插件对同 id 再次声明的合并口径 | 宿主 dsc-plugin-engine 的 `declareSource` 对同一 owner 同 id 用新定义替换旧条目;`context.provider.unregisterSource(id)` 同步撤销本插件自己的该 id 声明,不占 `provider:source` 限流名额 | 本插件按宿主实现使用设置变更订阅刷新自定义端点声明;上游规范副本不改,待上游收录 |
+| 来源描述文件的归属 | 上游规范区不含来源描述文件: `schemas` 只登记清单与运行时 meta 两份 Schema,上游 `schemas/` 目录也没有 descriptor 条目 | 本仓的来源描述由 [docs/spec.md](../docs/spec.md) 承担权威口径,结构契约在 [schemas/source-descriptor.schema.json](../schemas/source-descriptor.schema.json),五份方言样例为 [schemas/examples/](../schemas/examples/) 下的 `*.descriptor.json`,校验脚本对它们单独成段 | dsc-plugin-template 的 `specs/spec-version.json` 与 `schemas/` |
+| 供应端点声明的替换与注销 | 上游运行时规范已收录 `unregisterSource(id)` 的撤销语义与同 id 替换,但未单列本插件设置变更订阅的刷新策略 | 本插件按宿主实现使用 `settings.onChange` 刷新自定义端点声明,只有宿主实际接受的 id 才作为执行候选;上游规范副本不改 | dsc-plugin-template 的 `specs/plugin-runtime-spec.md` 5.11 |
+| 构建脚本的 meta 推导 | `build.mjs` 的 `buildMeta` 与 `scripts/validate-specs.mjs` 都把 `capabilities`、`mounts`、`slots`、`conflicts` 四项原样搬运 | `scripts/validate-specs.mjs` 已同步为四项都搬运;`build.mjs` 的 `buildMeta` 仍只生成基础字段与 `home_page`,这是本仓构建脚本的本地收敛。本仓 `package.json` 的 `dsc` 块未声明上述四项,当前构建产物 `meta.json` 与规范校验结果不受影响 | dsc-plugin-template 的 `build.mjs` 的 `buildMeta` 与 `scripts/validate-specs.mjs` |
+| 校验脚本的构建一致性检查 | 模板 `scripts/validate-specs.mjs` 额外读取 `build.mjs` 的 `const MOUNTS` 常量,与挂载点契约比对,缺少该常量即失败 | 本仓 `validate-specs.mjs` 仅在 `build.mjs` 存在该常量时执行这项检查;本仓 `build.mjs` 沿用精简 meta 构建,没有 `MOUNTS`,也不产出 `mounts`,故跳过。Schema 的挂载点枚举检查及版本、样例、meta 校验未删减 | dsc-plugin-template 的 `scripts/validate-specs.mjs` 中 `build.mjs 的 MOUNTS 与挂载点契约一致` 段 |
+| 规范副本说明 | 模板的 `specs/README.md` 以「本仓库是唯一源头、其他仓库只做在线链接」为约定 | 本仓按自身定位把模板规范复制到本地 `specs/`,并在本文件说明来源与校验方式;规范正文本身与模板一致 | dsc-plugin-template 的 `specs/README.md` |
+
+本仓的 [src/types.ts](../src/types.ts) 是插件可见契约的精简副本,只展开本插件用到的字段;旧宿主可能缺失的 `ui` 成员与 `registerSlot`/`onSlotData` 在本地按可选处理,页面型描述也只收录本插件使用的 text/list 区块。这些是类型副本的本地收敛,不改变规范正文;完整形态以 dsc-plugin-template 与宿主源码为准。
 
 ## 语言
 
@@ -52,4 +57,5 @@ node scripts/validate-specs.mjs <meta.json> --schema meta # 校验单个运行�
 
 本文档只维护最新版本,历史版本由本节的链接负责导航。
 
-本节为占位:仓库当前还没有发布标签,首个版本发布后在此按版本倒序列出,每个条目指向该版本标签下的本文档。
+- 1.3.0:槽位登记按 `allowedWhen` 做逐槽位校验并拒绝插件声明目录字段;消息动作回调补充只读 `message` 上下文;`events:session` 增补只读生成状态与起止变化;补充移动端右栏整页入口。
+- 1.2.0:契约对齐当前宿主,收录十三槽位、`document`/`onSlotDocument`、双参数登记与完整能力表。

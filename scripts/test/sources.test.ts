@@ -79,7 +79,7 @@ const createFakeContext = (): FakeContext => {
 
   const context: PluginContext = {
     id: 'dsc-provider-switch',
-    version: '0.1.0',
+    version: '0.1.2',
     log: (message) => {
       logs.push(message)
     },

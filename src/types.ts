@@ -10,7 +10,7 @@
 
 /* ---------- 清单 ---------- */
 
-/** 清单中的能力名,取值来自引擎的能力表;provider:run、settings:locale 与 settings:surface 已在引擎实现 */
+/** 清单中的能力名,取值来自引擎的能力表 CORE_CAPABILITIES(1.3.0 全表) */
 export type DscCapability =
   | 'sessions:list'
   | 'sessions:read'
@@ -19,14 +19,24 @@ export type DscCapability =
   | 'notify'
   | 'settings:locale'
   | 'settings:surface'
-  | 'assets:read'
+  | 'ui:slot'
   | 'plugins:storage'
+  | 'net:fetch'
+  | 'assets:read'
+  | 'assets:download'
   | 'chat:request'
   | 'provider:source'
   | 'provider:run'
 
-/** 挂载点:会话切换事件与请求前环节 */
-export type DscMount = 'session:changed' | 'chat:before-request'
+/**
+ * 挂载点。ui:slot-action 与 ui:slot-data 是旧版按挂载点声明槽位处理器的残留,
+ * 声明它们不产生授权效果;槽位授权只按清单 slots 白名单逐位置判定。
+ */
+export type DscMount =
+  | 'session:changed'
+  | 'chat:before-request'
+  | 'ui:slot-action'
+  | 'ui:slot-data'
 
 /**
  * 插件清单。
@@ -44,6 +54,8 @@ export interface PluginManifest {
   conflicts?: string[]
   capabilities: DscCapability[]
   mounts?: DscMount[]
+  /** 申请 ui:slot 后只允许登记这里逐个声明的槽位 */
+  slots?: SlotName[]
 }
 
 /* ---------- 供应端点描述(引擎形态) ---------- */
@@ -230,13 +242,119 @@ export interface PluginSettingsApi {
   locale?(): Promise<SettingsLocale>
 }
 
+/* ---------- UI 槽位(ui:slot) ---------- */
+
+/** 本版开放的十三个槽位名(引擎封闭词表) */
+export type SlotName =
+  | 'nav.panel'
+  | 'conversation.tabs'
+  | 'settings.page'
+  | 'session.panel.section'
+  | 'nav.side'
+  | 'composer.toolbar'
+  | 'composer.notice'
+  | 'overlay.notice'
+  | 'message.actions'
+  | 'menu.item'
+  | 'message.user-actions'
+  | 'conversation.header.actions'
+  | 'message.card'
+
+/** 页面型槽位名 */
+export type PageSlotName =
+  | 'nav.panel'
+  | 'conversation.tabs'
+  | 'settings.page'
+  | 'session.panel.section'
+  | 'nav.side'
+
+/** 宿主求值的显示条件;插件不交函数 */
+export type SlotWhen =
+  | 'always'
+  | 'has-session'
+  | 'no-session'
+  | 'idle'
+  | 'generating'
+  | 'assistant-message'
+  | 'user-message'
+  | 'last-message'
+
+/** registerSlot 返回的句柄;停用时引擎撤销登记 */
+export interface SlotHandle {
+  readonly slot: SlotName
+  readonly id: string
+  dispose(): void
+}
+
+/** 页面文本区块:静态说明文字(1 到 2000 字符) */
+export interface PageTextBlock {
+  readonly id: string
+  readonly type: 'text'
+  readonly text: string
+}
+
+/** 页面列表条目 */
+export interface PageListItemDescriptor {
+  readonly key: string
+  readonly titleKey?: string
+  readonly title?: string
+  readonly description?: string
+  readonly badgeKey?: string
+  readonly badge?: string
+}
+
+/** 页面列表区块 */
+export interface PageListBlock {
+  readonly id: string
+  readonly type: 'list'
+  readonly items: readonly PageListItemDescriptor[]
+}
+
+/** 本插件只使用 text 与 list 两种页面区块;其余区块以模板为准 */
+export type PageBlock = PageTextBlock | PageListBlock
+
+/** 页面型槽位描述(宿主收敛后的完整形态,onSlotData 返回这个形状) */
+export interface PageSlotDescriptor {
+  readonly slot: PageSlotName
+  readonly id: string
+  readonly titleKey?: string
+  readonly title?: string
+  readonly iconKey?: string
+  readonly order?: number
+  readonly priority?: number
+  readonly when?: SlotWhen
+  readonly blocks: readonly PageBlock[]
+}
+
+/** 本插件只登记 settings.page;SlotDescriptor 在这里保留页面型描述 */
+export type SlotDescriptor = PageSlotDescriptor
+
+/** registerSlot(slot, descriptor) 的描述体不带 slot 字段 */
+export type SlotDescriptorBody = Omit<PageSlotDescriptor, 'slot'>
+
+/** onSlotData 的回流:完整描述;null/undefined 表示沿用登记时的描述 */
+export type SlotDataHandler = (
+  slot: SlotName,
+  id: string,
+) => SlotDescriptor | null | undefined
+
+/**
+ * ui:slot 的能力对象。
+ * 新宿主提供 registerSlot 与 onSlotData;旧宿主可能没有 ui 或没有其中某个方法,
+ * 调用前先检查存在性,登记被拒只写日志,不阻断供应端点能力。
+ */
+export interface PluginUiApi {
+  registerSlot?(slot: SlotName, descriptor: SlotDescriptorBody): SlotHandle
+  onSlotData?(slot: SlotName, handler: SlotDataHandler): () => void
+}
+
 /* ---------- 上下文与插件对象 ---------- */
 
 /**
  * 激活时注入的上下文。
- * 本插件申请 provider:source、provider:run、settings:locale 与 settings:surface,
- * 声明 provider 与 settings 两个能力对象;settings.locale 在旧宿主上可能缺失,
- * 激活时据此选择设置字段标签的语言,缺失或读取失败回退 zh-CN。
+ * 本插件申请 provider:source、provider:run、settings:locale、settings:surface 与 ui:slot,
+ * 声明 provider、settings 与可选的 ui 能力对象;settings.locale 与 ui 在旧宿主上可能缺失,
+ * 激活时据此选择设置字段标签的语言并跳过槽位登记,不阻断供应端点能力。
  */
 export interface PluginContext {
   /** 当前插件 id,与清单一致 */
@@ -247,6 +365,8 @@ export interface PluginContext {
   log(message: string): void
   readonly provider: PluginProviderApi
   readonly settings: PluginSettingsApi
+  /** ui:slot;旧宿主可能没有该成员 */
+  readonly ui?: PluginUiApi
 }
 
 /** 插件对象;activate 超时 5 秒,deactivate 超时 3 秒,返回值均被忽略 */
